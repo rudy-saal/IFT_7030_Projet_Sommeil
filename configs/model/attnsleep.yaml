@@ -1,0 +1,13 @@
+family: torch
+registry_name: attnsleep
+params:
+  lr: 1e-3
+  lr_decay_after_epoch: 10
+  lr_after_decay: 1e-4
+  weight_decay: 1e-3
+  batch_size: 128
+  n_epochs: 100
+  num_heads: 5
+  d_model: 80
+  mrcnn_kernel_large: 400
+  mrcnn_kernel_small: 50

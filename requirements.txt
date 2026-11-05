@@ -1,0 +1,26 @@
+# Core scientific stack
+numpy
+scipy
+pandas
+scikit-learn
+matplotlib
+
+# EEG/EDF parsing + legacy .xls subject metadata + config/cache formats
+mne
+xlrd>=2.0.1
+pyarrow
+pyyaml
+
+# Classical ML model families
+xgboost
+
+# Deep learning (CNN1D, AttnSleep).
+# NOTE: for GPU support (e.g. RTX 2080 Ti, CUDA 12.6), install torch separately with:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+torch
+
+# Experiment scripts / tests
+tqdm
+pytest
+
+# Editable install of src/sleep_rem (run once per clone): pip install -e .

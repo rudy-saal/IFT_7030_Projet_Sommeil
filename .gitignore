@@ -218,3 +218,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project-specific (sleep REM detection) ---
+# Raw dataset is huge (~8.2 GB) and lives outside this repo on each machine;
+# local path is set in configs/paths.local.yaml (gitignored, see paths.example.yaml).
+data/raw/
+data/processed/
+*.npz
+configs/paths.local.yaml
+
+# Training runs / checkpoints (results_table.csv-style aggregate CSVs stay tracked)
+results/runs/
+*.ckpt
+*.pt
+

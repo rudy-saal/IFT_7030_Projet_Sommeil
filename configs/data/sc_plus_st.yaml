@@ -1,0 +1,4 @@
+filter: "dataset == 'SC' or dataset == 'ST'"
+split: train_val_test  # NOTE: still split by subject_id across the combined set;
+                        # not yet decided whether ST subjects should be forced into
+                        # train or allowed into test too — revisit if this config is used.

@@ -1,0 +1,2 @@
+filter: "dataset == 'ST' and condition == 'temazepam'"
+split: test_only

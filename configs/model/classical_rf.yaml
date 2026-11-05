@@ -1,0 +1,5 @@
+family: classical
+registry_name: classical_rf
+params:
+  class_weight: balanced
+  n_estimators: 200

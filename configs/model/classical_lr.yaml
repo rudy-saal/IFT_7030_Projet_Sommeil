@@ -1,0 +1,4 @@
+family: classical
+registry_name: classical_lr
+params:
+  class_weight: balanced

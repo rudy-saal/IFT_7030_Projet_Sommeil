@@ -1,0 +1,1 @@
+`comparison_table.csv` (one row per model x channels x train-on x eval-on run) is appended to by `scripts/run_experiment.py` and tracked in git — it's the source of truth for the report's figures/tables. `runs/<timestamp>/` (checkpoints, per-run config/metrics snapshots) is gitignored — too large/ephemeral to track.

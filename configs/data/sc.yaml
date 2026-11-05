@@ -1,0 +1,2 @@
+filter: "dataset == 'SC'"
+split: train_val_test  # subject-level 70/15/15, see src/sleep_rem/data/splits.py

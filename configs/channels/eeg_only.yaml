@@ -1,0 +1,2 @@
+channels: ["EEG Fpz-Cz", "EEG Pz-Oz"]
+in_channels: 2
