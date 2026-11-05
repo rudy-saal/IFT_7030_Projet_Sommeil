@@ -48,7 +48,7 @@ Le besoin : pouvoir alterner facilement entre familles de modèles et compositio
 
 ```
 sleep-rem-detection/
-├── doc/PROJECT_CONTEXT.md           # ce fichier
+├── doc/ARCHITECTURE.md              # ce fichier
 ├── configs/
 │   ├── data/            # sc.yaml, st_all.yaml, st_placebo.yaml, st_temazepam.yaml, sc_plus_st.yaml
 │   ├── channels/         # eeg_only.yaml, eog_only.yaml, eeg_eog.yaml

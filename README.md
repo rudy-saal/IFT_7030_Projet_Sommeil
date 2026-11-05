@@ -1,6 +1,6 @@
 # IFT_7030_Projet_Sommeil
 
-Détection REM vs non-REM sur Sleep-EDF Expanded — projet de session IFT-7030. Voir `doc/PROJECT_CONTEXT.md` pour le contexte complet (objectifs, retours des TAs, architecture AttnSleep) avant de contribuer.
+Détection REM vs non-REM sur Sleep-EDF Expanded — projet de session IFT-7030. Voir `doc/ARCHITECTURE.md` pour le contexte complet (objectifs, retours des TAs, architecture AttnSleep) avant de contribuer.
 
 ## Setup
 
@@ -27,6 +27,6 @@ Copier `configs/paths.example.yaml` vers `configs/paths.local.yaml` (gitignored)
 
 ## État actuel
 
-- ✅ Jalon 0 : structure des `.xls` de métadonnées confirmée (voir `doc/PROJECT_CONTEXT.md` section 2).
+- ✅ Jalon 0 : structure des `.xls` de métadonnées confirmée (voir `doc/ARCHITECTURE.md` section 2).
 - ⬜ Jalon 1 : smoke test sur un sujet SC (`notebooks/00_eda_hypnogram_vs_signal.ipynb`).
 - ⬜ Jalon 2+ : voir les TODO dans `src/sleep_rem/` et `scripts/`.
