@@ -7,6 +7,10 @@ name = "sleep-rem"
 version = "0.1.0"
 description = "REM vs non-REM detection on Sleep-EDF Expanded (IFT-7030 class project)"
 requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 where = ["src"]
