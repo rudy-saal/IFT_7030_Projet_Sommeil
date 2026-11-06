@@ -1,6 +1,6 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
-TODO (Jalon 1 — smoke test on a single SC record before trusting this for the full dataset):
+TODO (reste à écrire, Jalon 1):
 - load_raw_and_annotations(psg_path, hyp_path): mne.io.read_raw_edf + mne.read_annotations,
   raw.set_annotations(...).
 - get_channel_data(raw, channel_names): select + order CHANNEL_NAMES consistently;
@@ -14,3 +14,49 @@ TODO (Jalon 1 — smoke test on a single SC record before trusting this for the 
   always returning all 3 channels (EEG Fpz-Cz, EEG Pz-Oz, EOG horizontal) — channel
   slicing for a given CHANNEL_CONFIGS entry happens later, at cache-read time, not here.
 """
+
+from pathlib import Path
+
+
+def find_hypnogram_path(psg_path: Path) -> Path:
+    """Trouve le fichier Hypnogram (annotations) qui correspond à un fichier PSG donné
+
+    Dans notre dataset, le fichier PSG et son Hypnogram ne partagent PAS exactement le même nom, seuls les 8 premiers
+    caractères (étude + sujet + nuit) sont identiques; le dernier caractère (la lettre du "scoreur",
+    la personne ou l'algorithme qui a annoté le sommeil cette nuit-là) est différent. Exemples réels trouvés dans le dataset :
+
+        SC4001E0-PSG.edf   correspond à   SC4001EC-Hypnogram.edf   (scoreur "C", pas "0")
+        ST7011J0-PSG.edf   correspond à   ST7011JP-Hypnogram.edf   (scoreur "P", pas "0")
+
+    On ne peut donc pas juste remplacer "-PSG.edf" par "-Hypnogram.edf" dans le nom
+    de fichier, il faut donc chercher, dans le même dossier, un fichier dont le nom
+    commence par les mêmes 8 caractères et finit par "-Hypnogram.edf".
+
+    Lève une erreur explicite (plutôt que de deviner silencieusement) si on trouve
+    0 ou plus de 1 fichier correspondant, mieux vaut planter clairement que de
+    charger le mauvais hypnogramme sans s'en rendre compte
+    """
+    # .stem enlève l'extension du nom de fichier : "SC4001E0-PSG.edf" -> "SC4001E0-PSG"
+    # [:7] garde les 7 premiers caractères : "SC4001E0-PSG" -> "SC4001E"
+    prefix = psg_path.stem[:7] # 7 au lieu de 8, car 8 incluerait la lettre du scoreur et rendrait le pattern inutile
+
+    # .glob() cherche, dans le même dossier que le fichier PSG (.parent), tous les
+    # fichiers dont le nom commence par `prefix`, suivi de n'importe quoi (*),
+    # suivi de la terminaison "-Hypnogram.edf". sorted() rend le résultat déterministe (toujours
+    # dans le même ordre), même si l'ordre naturel du système de fichiers varie
+    matches = sorted(psg_path.parent.glob(f"{prefix}*-Hypnogram.edf"))
+
+    if len(matches) == 0:
+        raise FileNotFoundError(f"Aucun fichier Hypnogram trouvé pour le préfixe '{prefix}' (à côté de {psg_path}).")
+
+    if len(matches) > 1:
+        # Ça ne devrait jamais arriver dans ce dataset, mais si ça arrivait, on
+        # préfère planter avec un message clair plutôt que de choisir au hasard
+        # lequel des fichiers utiliser (ce qui pourrait charger silencieusement
+        # les mauvaises annotations).
+        raise ValueError(
+            f"{len(matches)} fichiers Hypnogram trouvés pour le préfixe '{prefix}' "
+            f"(à côté de {psg_path}), alors qu'on en attend exactement 1 : {matches}"
+        )
+
+    return matches[0]
