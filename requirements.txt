@@ -23,4 +23,8 @@ torch
 tqdm
 pytest
 
+# Notebooks (EDA, visual sanity checks comme notebooks/00_eda_hypnogram_vs_signal.ipynb)
+jupyter
+ipykernel
+
 # Editable install of src/sleep_rem (run once per clone): pip install -e .
