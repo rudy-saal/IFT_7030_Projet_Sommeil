@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from sleep_rem.data.edf_loader import find_hypnogram_path
+from sleep_rem.config import CHANNEL_NAMES, FS_HZ
+from sleep_rem.data.edf_loader import find_hypnogram_path, load_raw_and_annotations
 
 
 def test_find_hypnogram_path_matches_sc_pattern(tmp_path: Path) -> None:
@@ -64,6 +65,19 @@ def test_find_hypnogram_path_on_real_sc_sample(sc_sample: dict) -> None:
 def test_find_hypnogram_path_on_real_st_sample(st_sample: dict) -> None:
     """Pareil, côté Sleep Telemetry."""
     assert find_hypnogram_path(st_sample["psg_path"]) == st_sample["hyp_path"]
+
+
+def test_load_raw_and_annotations_on_real_sc_sample(sc_sample: dict) -> None:
+    """Vérifie, sur un vrai fichier, que load_raw_and_annotations() fait bien ce
+    qu'on attend: Les bons canaux, la bonne fréquence ET des annotations attachées"""
+    raw = load_raw_and_annotations(sc_sample["psg_path"], sc_sample["hyp_path"])
+
+    # On compare les ENSEMBLES de noms de canaux (set(...)), pas les listes
+    # directement, parce que l'ordre dans lequel mne retourne les canaux n'est
+    # pas forcément le même que l'ordre dans CHANNEL_NAMES, seul le contenu compte ici.
+    assert set(raw.ch_names) == set(CHANNEL_NAMES)
+    assert raw.info["sfreq"] == FS_HZ
+    assert len(raw.annotations) > 0  # le hypnogramme a bien été attaché
 
 
 def test_find_hypnogram_path_raises_when_ambiguous(tmp_path: Path) -> None:

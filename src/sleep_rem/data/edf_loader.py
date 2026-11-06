@@ -1,8 +1,6 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
 TODO (reste à écrire, Jalon 1):
-- load_raw_and_annotations(psg_path, hyp_path): mne.io.read_raw_edf + mne.read_annotations,
-  raw.set_annotations(...).
 - get_channel_data(raw, channel_names): select + order CHANNEL_NAMES consistently;
   verify exact channel-name strings match across SC and ST files first.
 - segment_epochs(raw, annotations): walk the TAL annotation list, emit one epoch of
@@ -16,6 +14,10 @@ TODO (reste à écrire, Jalon 1):
 """
 
 from pathlib import Path
+
+import mne
+
+from sleep_rem.config import CHANNEL_NAMES
 
 
 def find_hypnogram_path(psg_path: Path) -> Path:
@@ -60,3 +62,40 @@ def find_hypnogram_path(psg_path: Path) -> Path:
         )
 
     return matches[0]
+
+
+def load_raw_and_annotations(psg_path: Path, hyp_path: Path) -> mne.io.Raw:
+    """Charge un enregistrement PSG et rattache son hypnogramme (annotations) par dessus
+
+    Retourne un objet `mne.io.Raw` : Ça à l'air que c'est l'objet standard de la librairie
+    `mne` qui représente un enregistrement EEG/EOG, il contient à la fois le signal
+    brut (accessible via raw.get_data()) ET les annotations qu'on vient d'attacher
+    (accessible via raw.annotations).
+    On garde cet objet "mne" tel quel ici plutôt que de tout de suite le convertir en tableau numpy,
+    car les prochaines étapes (comme get_channel_data, segment_epochs) en ont encore besoin
+
+    Pourquoi `include=CHANNEL_NAMES`: les fichiers PSG de ce dataset contiennent
+    aussi d'autres capteurs qu'on n'utilise pas pour l'instant (respiration, température, EMG,
+    marqueur d'événement, etc.), et surtout, ces capteurs-là sont enregistrés à des
+    fréquences d'échantillonnage DIFFÉRENTES (1 Hz, 10 Hz) de nos 3 canaux cibles
+    (100 Hz).
+    En demandant à `mne` de ne charger QUE les 3 canaux qui nous intéressent (tous à 100 Hz, confirmé à l'étape 3),
+    on évite complètement tout problème de fréquences mélangées, pas besoin de les exclure nous-mêmes après coup
+
+    Pourquoi `preload=True`: ça charge réellement les valeurs du signal en mémoire
+    tout de suite (plutôt que juste lire l'en-tête du fichier). On en a besoin ici
+    car segment_epochs() (étape suivante) devra lire le signal lui-même, pas
+    seulement ses métadonnées.
+    """
+    # verbose=False : sans ça, mne imprime plusieurs lignes d'info à chaque appel
+    raw = mne.io.read_raw_edf(psg_path, include=CHANNEL_NAMES, preload=True, verbose=False)
+
+    # mne.read_annotations() lit le fichier Hypnogram séparément (lui n'a pas de
+    # signal, seulement la liste des (onset, duration, description) qu'on a déjà
+    # explorée à l'étape 3).
+    # raw.set_annotations(...) les attache à l'objet `raw`, pour qu'on puisse ensuite accéder
+    # aux deux (signal + annotations) ensemble via le même objet `raw`
+    annotations = mne.read_annotations(hyp_path)
+    raw.set_annotations(annotations)
+
+    return raw
