@@ -26,7 +26,28 @@ from sleep_rem.data.edf_loader import (
     get_channel_data,
     load_raw_and_annotations,
     segment_epochs,
+    trim_wake_buffer,
 )
+
+
+def _make_fake_epochs(stage_sequence: list[str]) -> dict:
+    """Construit un faux dict "epochs" (même forme que le retour de segment_epochs())
+    à partir d'une simple liste de stades, pour tester trim_wake_buffer() SANS avoir
+    besoin du vrai dataset, seul l'ordre des stades compte pour cette fonction, pas
+    le contenu réel du signal.
+
+    - "signals" : on utilise un simple np.arange comme contenu factice. Peu importe
+      sa vraie valeur, ce qui compte est de vérifier qu'il se fait trimmer avec
+      exactement les mêmes indices que les autres tableaux.
+    - "onsets_sec" : 0, 30, 60, 90... (une époque toutes les 30s, comme dans la vraie vie).
+    """
+    n = len(stage_sequence)
+    return {
+        "signals": np.arange(n),
+        "labels_bin": np.array([STAGE_TO_BINARY[stage] for stage in stage_sequence]),
+        "stage_labels": np.array(stage_sequence),
+        "onsets_sec": np.arange(n) * EPOCH_SEC,
+    }
 
 
 def test_find_hypnogram_path_matches_sc_pattern(tmp_path: Path) -> None:
@@ -164,7 +185,7 @@ def test_segment_epochs_rem_fraction_is_plausible_on_real_sc_sample(sc_sample: d
 
 
 def test_segment_epochs_works_on_real_st_sample(st_sample: dict) -> None:
-    """Même chose sur l'échantillon ST - en particulier utile puisqu'on sait (étape 3)
+    """Même chose sur l'échantillon ST, en particulier utile puisqu'on sait (étape 3)
     que le hypnogramme ST s'arrête AVANT la fin du signal (portion finale non
     annotée);
     segment_epochs() ne doit tout simplement rien générer pour cette
@@ -178,9 +199,64 @@ def test_segment_epochs_works_on_real_st_sample(st_sample: dict) -> None:
     assert last_epoch_end_sec <= raw.n_times / raw.info["sfreq"]
 
 
+def test_trim_wake_buffer_keeps_only_buffer_around_sleep() -> None:
+    """10 Wake, puis 8 époques de sommeil (N2/REM mélangés), puis 10 Wake, avec un
+    buffer de 1 minute (= 2 époques de 30s), on doit garder: 2 Wake + 8 sommeil +
+    2 Wake = 12 époques, ni plus ni moins."""
+    stages = (
+        ["Sleep stage W"] * 10
+        + ["Sleep stage 2"] * 3
+        + ["Sleep stage R"] * 2
+        + ["Sleep stage 2"] * 3
+        + ["Sleep stage W"] * 10
+    )
+    epochs = _make_fake_epochs(stages)
+
+    trimmed = trim_wake_buffer(epochs, buffer_min=1)  # 1 min = 60s = 2 époques de 30s
+
+    assert len(trimmed["stage_labels"]) == 12
+    # Les 2 premières et 2 dernières époques gardées doivent être du Wake (le "coussin" / "padding"),
+    # et le milieu doit être exactement la période de sommeil d'origine, intacte.
+    assert list(trimmed["stage_labels"][:2]) == ["Sleep stage W"] * 2
+    assert list(trimmed["stage_labels"][-2:]) == ["Sleep stage W"] * 2
+    assert list(trimmed["stage_labels"][2:-2]) == stages[10:18]  # la période de sommeil, inchangée
+
+    # Les 4 tableaux doivent rester alignés entre eux après le trim: onsets_sec et
+    # signals doivent correspondre aux MÊMES indices que stage_labels/labels_bin.
+    assert len(trimmed["onsets_sec"]) == 12
+    assert len(trimmed["signals"]) == 12
+    assert trimmed["onsets_sec"][0] == 8 * EPOCH_SEC  # l'époque d'origine n°8 (0-indexée)
+
+
+def test_trim_wake_buffer_clamps_when_not_enough_wake_available() -> None:
+    """Seulement 1 époque de Wake avant le sommeil (et 0 après), alors qu'on demande
+    un buffer de 2 époques des deux côtés - on ne doit pas essayer d'aller "avant le
+    début" ou "après la fin" du tableau (index hors limites) : on garde simplement
+    tout ce qu'il y a (ici, l'enregistrement complet)."""
+    stages = ["Sleep stage W"] * 1 + ["Sleep stage R"] * 5
+    epochs = _make_fake_epochs(stages)
+
+    trimmed = trim_wake_buffer(epochs, buffer_min=1)  # demande 2 époques de buffer de chaque côté
+
+    # On garde tout l'enregistrement (1 Wake + 5 REM = 6 époques): il n'y avait pas
+    # assez de Wake disponible ni avant ni après pour atteindre le buffer demandé.
+    assert len(trimmed["stage_labels"]) == 6
+    assert list(trimmed["stage_labels"]) == stages
+
+
+def test_trim_wake_buffer_raises_if_no_sleep_epoch_found() -> None:
+    """Si TOUT l'enregistrement est du Wake (aucune vraie époque de sommeil), on ne
+    peut pas déterminer où trimmer, mieux vaut une erreur claire qu'un résultat vide
+    silencieux."""
+    epochs = _make_fake_epochs(["Sleep stage W"] * 20)
+
+    with pytest.raises(ValueError):
+        trim_wake_buffer(epochs, buffer_min=5)
+
+
 def test_find_hypnogram_path_raises_when_ambiguous(tmp_path: Path) -> None:
     """Si DEUX fichiers Hypnogram correspondent au même préfixe, on ne doit pas en
-    choisir un au hasard - il faut lever une erreur et forcer à investiguer pourquoi."""
+    choisir un au hasard, il faut lever une erreur et forcer à investiguer pourquoi."""
     psg_path = tmp_path / "SC4001E0-PSG.edf"
     psg_path.touch()
     (tmp_path / "SC4001EC-Hypnogram.edf").touch()

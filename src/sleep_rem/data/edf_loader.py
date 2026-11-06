@@ -1,8 +1,6 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
 TODO (reste à écrire, Jalon 1):
-- trim_wake_buffer(signals, labels, onsets, buffer_min=WAKE_BUFFER_MIN): keep only
-  buffer_min minutes of Wake epochs on each side of the first/last non-Wake epoch.
 - build_record_arrays(psg_path, hyp_path) -> dict: composes the above into one call,
   always returning all 3 channels (EEG Fpz-Cz, EEG Pz-Oz, EOG horizontal) — channel
   slicing for a given CHANNEL_CONFIGS entry happens later, at cache-read time, not here.
@@ -13,7 +11,7 @@ from pathlib import Path
 import mne
 import numpy as np
 
-from sleep_rem.config import CHANNEL_NAMES, EPOCH_LEN, EPOCH_SEC, FS_HZ, STAGE_TO_BINARY
+from sleep_rem.config import CHANNEL_NAMES, EPOCH_LEN, EPOCH_SEC, FS_HZ, STAGE_TO_BINARY, WAKE_BUFFER_MIN
 
 
 def find_hypnogram_path(psg_path: Path) -> Path:
@@ -219,4 +217,71 @@ def segment_epochs(raw: mne.io.Raw) -> dict:
         "labels_bin": np.array(labels_bin),
         "stage_labels": np.array(stage_labels),
         "onsets_sec": np.array(onsets_sec),
+    }
+
+
+def trim_wake_buffer(epochs: dict, buffer_min: int = WAKE_BUFFER_MIN) -> dict:
+    """Coupe l'excès de Wake (éveil) au début et à la fin de la nuit, en ne gardant
+    qu'un "coussin" de `buffer_min` minutes de Wake avant le début et après la fin
+    de la vraie période de sommeil
+
+    Pourquoi on fait ça: certaines nuits ont des HEURES de Wake avant que le sujet s'endorme
+    (on l'a vu concrètement à l'étape 8 : 8.5h de Wake au tout début d'un fichier
+    SC !). Si on gardait tout ça, le dataset serait écrasé par du Wake qui n'apporte
+    pas grand-chose, ce qui aggraverait encore plus le déséquilibre de classes (REM est
+    déjà minoritaire, environ 5-20% des époques). Mais on ne veut pas non plus TOUT
+    supprimer le Wake: Garder un peu de contexte avant/après le sommeil reste utile.
+
+    Argument IMPORTANT, CECI DOIT utiliser `epochs["stage_labels"]` (les labels de
+    stade BRUTS, ex. "Sleep stage W", "Sleep stage 2", "Sleep stage R"), PAS
+    `epochs["labels_bin"]` (0/1).
+    Le piège qu'on avait identifié dès la planification de cette étape:
+    STAGE_TO_BINARY fusionne Wake ET tout le sommeil NREM (N1 à N4)
+    dans la même classe "0".
+    Si on cherchait "la première époque non-Wake" en se basant sur labels_bin,
+    on tomberait en réalité sur la première époque REM (la seule classe "1"),
+    pas sur la première époque de sommeil (W ou N1/N2/N3/N4 seraient tous les deux "0", donc indistinguables),
+    ce qui couperait beaucoup trop, en supprimant par erreur tout le sommeil NREM qui précède le premier REM
+    de la nuit. D'où l'utilisation des stage_labels bruts ci-dessous.
+
+    Retourne un nouveau dict de même forme que celui de segment_epochs(), mais
+    raccourci (moins d'époques), avec les 4 tableaux toujours parfaitement alignés
+    entre eux (même nombre d'époques, mêmes indices)
+    """
+    stage_labels = epochs["stage_labels"]
+
+    # Tableau de booléens, une entrée par époque: True si cette époque est du Wake.
+    is_wake = stage_labels == "Sleep stage W"
+
+    # np.where(~is_wake) retourne les INDEX des époques qui ne sont PAS du Wake
+    # (donc : N1, N2, N3, N4, ou R, toute la vraie période de sommeil).
+    non_wake_indices = np.where(~is_wake)[0]
+    if len(non_wake_indices) == 0:
+        # Ne devrait jamais arriver sur un enregistrement avec du vrai sommeil, mais
+        # mieux vaut un message clair que de continuer avec un résultat vide/faux.
+        raise ValueError("Aucune époque de sommeil (non-Wake) trouvée, impossible de déterminer où trimmer.")
+
+    first_sleep_epoch = non_wake_indices[0]  # index de la 1ere époque de sommeil
+    last_sleep_epoch = non_wake_indices[-1]  # index de la dernière époque de sommeil
+
+    # Convertit "buffer_min minutes" en "nombre d'époques de 30s" équivalent.
+    # Ex. 30 minutes = 1800 secondes = 1800 / 30 = 60 époques.
+    buffer_n_epochs = int(round(buffer_min * 60 / EPOCH_SEC))
+
+    # On garde buffer_n_epochs de Wake AVANT la 1ère époque de sommeil, et
+    # buffer_n_epochs de Wake APRÈS la dernière.
+    # max(0, ...) et min(len, ...) empêchent de sortir du tableau si l'enregistrement
+    # a moins de buffer_min minutes de Wake disponibles à cet endroit (on garde alors tout ce qu'il y a)
+    start = max(0, first_sleep_epoch - buffer_n_epochs)
+    # +1 sur last_sleep_epoch car c'est un index inclus (on veut GARDER cette
+    # époque-là elle-même, pas seulement celles d'après)
+    end = min(len(stage_labels), last_sleep_epoch + 1 + buffer_n_epochs)
+
+    # On applique EXACTEMENT la même tranche [start:end] aux 4 tableaux, afin
+    # qu'ils restent alignés entre eux après le découpage.
+    return {
+        "signals": epochs["signals"][start:end],
+        "labels_bin": epochs["labels_bin"][start:end],
+        "stage_labels": epochs["stage_labels"][start:end],
+        "onsets_sec": epochs["onsets_sec"][start:end],
     }
