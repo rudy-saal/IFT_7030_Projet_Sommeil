@@ -1,9 +1,8 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
-TODO (reste à écrire, Jalon 1):
-- build_record_arrays(psg_path, hyp_path) -> dict: composes the above into one call,
-  always returning all 3 channels (EEG Fpz-Cz, EEG Pz-Oz, EOG horizontal) — channel
-  slicing for a given CHANNEL_CONFIGS entry happens later, at cache-read time, not here.
+build_record_arrays() est la fonction qu'on appellera depuis l'extérieur de ce
+fichier (le notebook de vérification à l'étape 11, puis plus tard le cache du
+Jalon 2) : elle compose toutes les étapes précédentes en un seul appel.
 """
 
 from pathlib import Path
@@ -284,4 +283,49 @@ def trim_wake_buffer(epochs: dict, buffer_min: int = WAKE_BUFFER_MIN) -> dict:
         "labels_bin": epochs["labels_bin"][start:end],
         "stage_labels": epochs["stage_labels"][start:end],
         "onsets_sec": epochs["onsets_sec"][start:end],
+    }
+
+
+def build_record_arrays(psg_path: Path, hyp_path: Path | None = None) -> dict:
+    """Pipeline COMPLET pour UN enregistrement: Du fichier EDF brut jusqu'aux
+    époques de 30s prêtes à l'emploi, triées et nettoyées
+
+    Compose, dans l'ordre, tout ce qu'on a construit aux étapes 6 à 9 :
+    load_raw_and_annotations -> segment_epochs (qui appelle get_channel_data en
+    interne) -> trim_wake_buffer.
+
+    C'est la seule fonction de ce fichier qu'on a vraiment besoin d'appeler depuis l'extérieur
+    (le notebook de vérification de l'étape 11, puis le script de cache du Jalon 2),
+    les autres (find_hypnogram_path, load_raw_and_annotations, etc.) sont des briques internes,
+    utiles surtout pour les tester une par une (ce qu'on a fait aux étapes précédentes).
+
+    `hyp_path` est OPTIONNEL : si on ne le précise pas, on utilise
+    find_hypnogram_path() (de l'étape 5) pour le retrouver automatiquement à partir du
+    chemin du PSG. Pratique pour le Jalon 2, où on n'aura qu'une liste de fichiers
+    PSG à traiter, pas les paires PSG/Hypnogram déjà préparées à l'avance.
+
+    Retourne un dict avec TOUT ce dont les étapes suivantes (visualisation, mise en cache) ont besoin :
+      - "signals", "labels_bin", "stage_labels", "onsets_sec" : comme segment_epochs()/
+        trim_wake_buffer(), mais après le découpage ET le trim du Wake en trop.
+      - "sfreq" : la fréquence d'échantillonnage (devrait toujours valoir FS_HZ = 100,
+        mais on la garde explicitement plutôt que de la supposer, au cas où).
+      - "channel_names" : l'ordre des canaux dans "signals" (toujours les 3 canaux
+        au complet ici - choisir seulement EEG, ou seulement EOG, etc., se fera PLUS
+        TARD, au moment de lire le cache, pas ici - voir CHANNEL_CONFIGS dans config.py).
+      - "psg_path"/"hyp_path" : gardés pour référence (utile pour savoir, en cas de
+        problème, de quel fichier vient telle ou telle époque).
+    """
+    if hyp_path is None:
+        hyp_path = find_hypnogram_path(psg_path)
+
+    raw = load_raw_and_annotations(psg_path, hyp_path)
+    epochs = segment_epochs(raw)
+    epochs = trim_wake_buffer(epochs)
+
+    return {
+        **epochs,  # Unfold "signals", "labels_bin", "stage_labels", "onsets_sec"
+        "sfreq": raw.info["sfreq"],
+        "channel_names": CHANNEL_NAMES,
+        "psg_path": psg_path,
+        "hyp_path": hyp_path,
     }

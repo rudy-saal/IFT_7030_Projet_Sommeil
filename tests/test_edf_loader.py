@@ -22,6 +22,7 @@ import numpy as np
 
 from sleep_rem.config import CHANNEL_NAMES, EPOCH_LEN, EPOCH_SEC, FS_HZ, STAGE_TO_BINARY
 from sleep_rem.data.edf_loader import (
+    build_record_arrays,
     find_hypnogram_path,
     get_channel_data,
     load_raw_and_annotations,
@@ -252,6 +253,41 @@ def test_trim_wake_buffer_raises_if_no_sleep_epoch_found() -> None:
 
     with pytest.raises(ValueError):
         trim_wake_buffer(epochs, buffer_min=5)
+
+
+def test_build_record_arrays_matches_manual_pipeline_on_real_sc_sample(sc_sample: dict) -> None:
+    """build_record_arrays() ne devrait rien faire de plus ni de moins que
+    d'enchaîner, à la main, les fonctions déjà testées individuellement aux étapes
+    précédentes, on compare les deux chemins pour s'assurer que la composition
+    elle-même n'introduit pas de bug (ex. oublier d'appliquer trim_wake_buffer)."""
+    # Chemin "manuel" : exactement ce qu'on a testé étape par étape jusqu'ici.
+    raw = load_raw_and_annotations(sc_sample["psg_path"], sc_sample["hyp_path"])
+    manual = trim_wake_buffer(segment_epochs(raw))
+
+    # Chemin "composé" : la nouvelle fonction qui fait tout en un appel.
+    result = build_record_arrays(sc_sample["psg_path"], sc_sample["hyp_path"])
+
+    assert np.array_equal(result["labels_bin"], manual["labels_bin"])
+    assert np.array_equal(result["stage_labels"], manual["stage_labels"])
+    assert np.array_equal(result["onsets_sec"], manual["onsets_sec"])
+    assert np.array_equal(result["signals"], manual["signals"])
+
+    # Les métadonnées en plus que build_record_arrays() ajoute par rapport au chemin manuel
+    assert result["sfreq"] == FS_HZ
+    assert result["channel_names"] == CHANNEL_NAMES
+    assert result["psg_path"] == sc_sample["psg_path"]
+    assert result["hyp_path"] == sc_sample["hyp_path"]
+
+
+def test_build_record_arrays_auto_resolves_hypnogram_path(sc_sample: dict) -> None:
+    """Si on ne précise QUE le chemin du PSG (sans hyp_path), build_record_arrays()
+    doit retrouver le bon Hypnogram lui-même via find_hypnogram_path(), et produire
+    exactement le même résultat que si on l'avait précisé explicitement."""
+    result_explicit = build_record_arrays(sc_sample["psg_path"], sc_sample["hyp_path"])
+    result_auto = build_record_arrays(sc_sample["psg_path"])  # hyp_path omis
+
+    assert result_auto["hyp_path"] == sc_sample["hyp_path"]
+    assert np.array_equal(result_auto["labels_bin"], result_explicit["labels_bin"])
 
 
 def test_find_hypnogram_path_raises_when_ambiguous(tmp_path: Path) -> None:
