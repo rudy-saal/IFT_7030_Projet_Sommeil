@@ -1,9 +1,6 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
 TODO (reste à écrire, Jalon 1):
-- segment_epochs(raw, annotations): walk the TAL annotation list, emit one epoch of
-  EPOCH_LEN samples/channel per 30s-aligned annotation block; skip epochs whose stage
-  label isn't in STAGE_TO_BINARY (Movement/unscored).
 - trim_wake_buffer(signals, labels, onsets, buffer_min=WAKE_BUFFER_MIN): keep only
   buffer_min minutes of Wake epochs on each side of the first/last non-Wake epoch.
 - build_record_arrays(psg_path, hyp_path) -> dict: composes the above into one call,
@@ -16,7 +13,7 @@ from pathlib import Path
 import mne
 import numpy as np
 
-from sleep_rem.config import CHANNEL_NAMES
+from sleep_rem.config import CHANNEL_NAMES, EPOCH_LEN, EPOCH_SEC, FS_HZ, STAGE_TO_BINARY
 
 
 def find_hypnogram_path(psg_path: Path) -> Path:
@@ -31,7 +28,7 @@ def find_hypnogram_path(psg_path: Path) -> Path:
 
     On ne peut donc pas juste remplacer "-PSG.edf" par "-Hypnogram.edf" dans le nom
     de fichier, il faut donc chercher, dans le même dossier, un fichier dont le nom
-    commence par les mêmes 8 caractères et finit par "-Hypnogram.edf".
+    commence par les mêmes 7 caractères et finit par "-Hypnogram.edf".
 
     Lève une erreur explicite (plutôt que de deviner silencieusement) si on trouve
     0 ou plus de 1 fichier correspondant, mieux vaut planter clairement que de
@@ -134,3 +131,92 @@ def get_channel_data(raw: mne.io.Raw, channel_names: list[str] = CHANNEL_NAMES) 
     # données dans CE MÊME EXACT ordre (pas forcément l'ordre interne de `raw`), c'est
     # précisément la garantie d'ordre dont on a besoin, documentée ci-dessus
     return raw.get_data(picks=channel_names)
+
+
+def segment_epochs(raw: mne.io.Raw) -> dict:
+    """Découpe le signal d'un enregistrement en époques de 30 secondes, alignées sur
+    le hypnogramme, et retourne un dictionnaire avec tout ce dont on a besoin ensuite
+
+    "1 bloc d'annotation = 1 époque" n'est pas vrai :
+    à l'étape 3, on a découvert avec de vraies données que les blocs d'annotation
+    du hypnogramme ne durent PAS toujours exactement 30 secondes, un seul bloc
+    peut représenter PLUSIEURS minutes (voire PLUSIEURS HEURES) d'un même stade
+    Exemple: Un bloc "Sleep stage 2" qui dure 450 secondes représente en réalité
+    450 / 30 = 15 époques identiques à la suite, pas une seule. On a aussi vérifié
+    que ces durées sont TOUJOURS des multiples exacts de 30s dans ce dataset (pas de
+    bloc de 35s ou 47s qui tomberait entre deux époques), donc au moins la division ci-dessous
+    donne toujours un nombre entier d'époques, sans reste à gérer
+
+    Retourne un dict avec 4 tableaux numpy, tous de la même longueur (une entrée par époque gardée) :
+      - "signals"      : forme (n_époques, n_canaux, EPOCH_LEN) - Le signal brut
+      - "labels_bin"   : forme (n_époques,) - 0 (non-REM) ou 1 (REM), via STAGE_TO_BINARY
+      - "stage_labels" : forme (n_époques,) - Le stade BRUT, ex. "Sleep stage W"
+                         (gardé en plus du label binaire : trim_wake_buffer(), à
+                         l'étape suivante, a besoin de savoir précisément où est le
+                         Wake, information perdue une fois qu'on a fusionné
+                         Wake+N1+N2+N3+N4 ensemble dans labels_bin)
+      - "onsets_sec"   : forme (n_époques,) - l'instant (en secondes depuis le début
+                         de l'enregistrement) où chaque époque commence
+    """
+    # On récupère TOUT le signal (les 3 canaux) une seule fois, plutôt que de le
+    # redemander à mne pour chaque époque, c'est bien plus rapide puisqu'on a déjà
+    # toutes les données en mémoire (preload=True dans load_raw_and_annotations).
+    full_signal = get_channel_data(raw, CHANNEL_NAMES)  # Forme : (n_canaux, n_échantillons)
+
+    signals, labels_bin, stage_labels, onsets_sec = [], [], [], []
+    n_skipped_unmapped = 0  # Compteur pour le résumé affiché à la fin (époques Movement/"?")
+    n_skipped_out_of_bounds = 0  # Compteur pour les époques qui dépasseraient la fin du signal
+
+    # raw.annotations contient 3 listes parallèles (même longueur, même ordre) :
+    # onset (quand le bloc commence), duration (combien de temps il dure), et
+    # description (le stade, ex. "Sleep stage R").
+    # zip() les parcourt les 3 ensemble
+    for block_onset, block_duration, stage in zip(
+        raw.annotations.onset, raw.annotations.duration, raw.annotations.description
+    ):
+        # On ignore tout de suite les blocs dont le stade n'est pas un de ceux qu'on
+        # sait interpréter (Movement, "Sleep stage ?", ou tout padding ajouté par
+        # mne/le fichier source), voir STAGE_TO_BINARY dans config.py.
+        if stage not in STAGE_TO_BINARY:
+            # On compte quand même COMBIEN d'époques ce bloc aurait représenté, pour
+            # avoir un résumé utile à la fin (voir le print plus bas)
+            n_skipped_unmapped += int(round(block_duration / EPOCH_SEC))
+            continue
+
+        # Un bloc de 450s = 15 époques de 30s à la suite. On les génère une par une.
+        n_sub_epochs = int(round(block_duration / EPOCH_SEC))
+        for k in range(n_sub_epochs):
+            epoch_onset_sec = block_onset + k * EPOCH_SEC
+            start_sample = int(round(epoch_onset_sec * FS_HZ)) # Premier sample de l'époque
+            end_sample = start_sample + EPOCH_LEN
+
+            # Vérification défensive : même si on a vérifié (étape 8, et juste avant
+            # d'écrire ce code) que mne tronque déjà tout seul les annotations qui
+            # dépasseraient la fin réelle du signal, on se protège quand même ici au
+            # cas où un autre enregistrement du dataset se comporterait différemment,
+            # mieux vaut sauter une époque incomplète que planter ou lire des données
+            # invalides en dehors du tableau
+            if end_sample > full_signal.shape[1]:
+                n_skipped_out_of_bounds += 1
+                continue
+
+            signals.append(full_signal[:, start_sample:end_sample])
+            labels_bin.append(STAGE_TO_BINARY[stage])
+            stage_labels.append(stage)
+            onsets_sec.append(epoch_onset_sec)
+
+    if n_skipped_unmapped or n_skipped_out_of_bounds:
+        print(
+            f"segment_epochs: {n_skipped_unmapped} époque(s) ignorée(s) (stade non "
+            f"mappé, ex. Movement/'?'), {n_skipped_out_of_bounds} ignorée(s) "
+            "(dépasseraient la fin du signal)."
+        )
+
+    return {
+        # np.stack empile une liste de tableaux 2D (n_canaux, EPOCH_LEN) en un seul
+        # tableau 3D (n_époques, n_canaux, EPOCH_LEN).
+        "signals": np.stack(signals),
+        "labels_bin": np.array(labels_bin),
+        "stage_labels": np.array(stage_labels),
+        "onsets_sec": np.array(onsets_sec),
+    }
