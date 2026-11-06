@@ -1,8 +1,6 @@
 """EDF+PSG + Hypnogram -> 30s epochs aligned to annotations.
 
 TODO (reste à écrire, Jalon 1):
-- get_channel_data(raw, channel_names): select + order CHANNEL_NAMES consistently;
-  verify exact channel-name strings match across SC and ST files first.
 - segment_epochs(raw, annotations): walk the TAL annotation list, emit one epoch of
   EPOCH_LEN samples/channel per 30s-aligned annotation block; skip epochs whose stage
   label isn't in STAGE_TO_BINARY (Movement/unscored).
@@ -16,6 +14,7 @@ TODO (reste à écrire, Jalon 1):
 from pathlib import Path
 
 import mne
+import numpy as np
 
 from sleep_rem.config import CHANNEL_NAMES
 
@@ -23,8 +22,8 @@ from sleep_rem.config import CHANNEL_NAMES
 def find_hypnogram_path(psg_path: Path) -> Path:
     """Trouve le fichier Hypnogram (annotations) qui correspond à un fichier PSG donné
 
-    Dans notre dataset, le fichier PSG et son Hypnogram ne partagent PAS exactement le même nom, seuls les 8 premiers
-    caractères (étude + sujet + nuit) sont identiques; le dernier caractère (la lettre du "scoreur",
+    Dans notre dataset, le fichier PSG et son Hypnogram ne partagent PAS exactement le même nom, seuls les 7 premiers
+    caractères (étude + sujet + nuit) sont identiques; le 8e caractère (la lettre du "scoreur",
     la personne ou l'algorithme qui a annoté le sommeil cette nuit-là) est différent. Exemples réels trouvés dans le dataset :
 
         SC4001E0-PSG.edf   correspond à   SC4001EC-Hypnogram.edf   (scoreur "C", pas "0")
@@ -99,3 +98,39 @@ def load_raw_and_annotations(psg_path: Path, hyp_path: Path) -> mne.io.Raw:
     raw.set_annotations(annotations)
 
     return raw
+
+
+def get_channel_data(raw: mne.io.Raw, channel_names: list[str] = CHANNEL_NAMES) -> np.ndarray:
+    """Extrait le signal brut d'un objet `raw`, pour une liste précise de canaux, dans
+    un ORDRE précis (celui de `channel_names`)
+
+    Retourne un tableau numpy de forme (nombre_de_canaux, nombre_d_échantillons),
+    c'est ce format dit "brut" (plus simple qu'un objet `mne.io.Raw`) que les prochaines
+    étapes (segment_epochs, puis plus tard nos modèles) vont manipuler directement
+
+    Pourquoi l'ORDRE est important: Plus loin dans le projet, CHANNEL_CONFIGS (dans
+    config.py) choisit des canaux par INDEX (ex. index 2 = "EOG horizontal") plutôt
+    que par nom. Si l'ordre des canaux dans le tableau retourné ne correspondait pas
+    à l'ordre de CHANNEL_NAMES, ces index pointeraient vers le mauvais canal sans
+    qu'on s'en rende compte, ca serait un bug silencieux particulièrement dangereux.
+
+    On s'assure donc explicitement que l'ordre du tableau retourné correspond toujours
+    à l'ordre de `channel_names`, peu importe l'ordre dans lequel `mne` a lui-même
+    rangé les canaux en interne
+
+    Pourquoi vérifier les canaux manquants nous-mêmes (plutôt que de laisser mne
+    lever sa propre erreur): Un message d'erreur clair, qui dit EXACTEMENT quel(s)
+    canal(aux) manque(nt) et quels canaux sont réellement disponibles, est bien plus
+    facile à déboguer qu'une erreur générique venant de l'intérieur de `mne`.
+    """
+    missing_channels = [name for name in channel_names if name not in raw.ch_names]
+    if missing_channels:
+        raise ValueError(
+            f"Canaux demandés introuvables dans l'enregistrement : {missing_channels}. "
+            f"Canaux disponibles : {raw.ch_names}"
+        )
+
+    # raw.get_data(picks=...) accepte une liste de noms de canaux et retourne les
+    # données dans CE MÊME EXACT ordre (pas forcément l'ordre interne de `raw`), c'est
+    # précisément la garantie d'ordre dont on a besoin, documentée ci-dessus
+    return raw.get_data(picks=channel_names)

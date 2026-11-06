@@ -18,8 +18,10 @@ from pathlib import Path
 
 import pytest
 
+import numpy as np
+
 from sleep_rem.config import CHANNEL_NAMES, FS_HZ
-from sleep_rem.data.edf_loader import find_hypnogram_path, load_raw_and_annotations
+from sleep_rem.data.edf_loader import find_hypnogram_path, get_channel_data, load_raw_and_annotations
 
 
 def test_find_hypnogram_path_matches_sc_pattern(tmp_path: Path) -> None:
@@ -78,6 +80,32 @@ def test_load_raw_and_annotations_on_real_sc_sample(sc_sample: dict) -> None:
     assert set(raw.ch_names) == set(CHANNEL_NAMES)
     assert raw.info["sfreq"] == FS_HZ
     assert len(raw.annotations) > 0  # le hypnogramme a bien été attaché
+
+
+def test_get_channel_data_shape_and_order_on_real_sc_sample(sc_sample: dict) -> None:
+    """Vérifie la forme du tableau retourné ET que l'ordre des lignes correspond
+    bien à l'ordre de CHANNEL_NAMES (pas l'ordre interne de mne)."""
+    raw = load_raw_and_annotations(sc_sample["psg_path"], sc_sample["hyp_path"])
+    data = get_channel_data(raw, CHANNEL_NAMES)
+
+    # Une ligne par canal demandé, une colonne par échantillon du signal.
+    assert data.shape == (len(CHANNEL_NAMES), raw.n_times)
+
+    # Pour vérifier l'ORDRE sans se fier à get_channel_data() elle-même (ce serait
+    # circulaire), on redemande chaque canal un par un, individuellement, à mne
+    # directement, et on compare à la ligne correspondante de notre résultat.
+    for i, channel_name in enumerate(CHANNEL_NAMES):
+        single_channel_data = raw.get_data(picks=[channel_name])[0]
+        assert np.array_equal(data[i], single_channel_data)
+
+
+def test_get_channel_data_raises_on_missing_channel(sc_sample: dict) -> None:
+    """Si on demande un canal qui n'existe pas dans l'enregistrement, on veut une
+    erreur claire qui nomme le canal manquant, et pas un crash obscur venant de mne."""
+    raw = load_raw_and_annotations(sc_sample["psg_path"], sc_sample["hyp_path"])
+
+    with pytest.raises(ValueError, match="introuvable"):
+        get_channel_data(raw, ["Ce canal n'existe pas"])
 
 
 def test_find_hypnogram_path_raises_when_ambiguous(tmp_path: Path) -> None:
