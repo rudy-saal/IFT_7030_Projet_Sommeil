@@ -10,6 +10,7 @@ du dataset qui ne change pas).
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 # scripts/ n'est pas un package Python importable normalement (pas de __init__.py,
@@ -17,7 +18,7 @@ import pandas as pd
 # chemin de recherche de Python juste pour ce test, afin de pouvoir appeler
 # directement sa fonction plutôt que de lancer un sous-processus
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from preprocess import build_and_save_recordings_index  # noqa: E402
+from preprocess import build_and_save_recordings_index, cache_all_records  # noqa: E402
 
 
 def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None:
@@ -35,3 +36,90 @@ def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None
     assert reloaded["dataset"].value_counts().to_dict() == {"SC": 153, "ST": 44}
     assert reloaded["condition"].isnull().sum() == 153  # Toutes les nuits SC
     assert reloaded["condition"].notnull().sum() == 44  # Toutes les nuits ST
+
+
+def test_cache_all_records_writes_valid_npz(tmp_path: Path, sc_sample: dict) -> None:
+    """Met en cache UNE nuit (le même échantillon SC utilisé depuis le Jalon 1)
+    dans un dossier temporaire, et vérifie le contenu du .npz produit : les bonnes
+    clés, signals en float32 (pas float64, pour l'espace disque), et une forme
+    cohérente avec ce qu'on connaît déjà de cet échantillon (841 époques après
+    trim_wake_buffer, voir le Jalon 1)."""
+    index = pd.DataFrame(
+        [
+            {
+                "record_id": "SC4001E",
+                "dataset": "SC",
+                "psg_path": sc_sample["psg_path"],
+                "hyp_path": sc_sample["hyp_path"],
+            }
+        ]
+    )
+
+    cache_all_records(index, cache_dir=tmp_path)
+
+    out_path = tmp_path / "SC4001E.npz"
+    assert out_path.exists()
+
+    cached = np.load(out_path)
+    assert set(cached.keys()) == {"signals", "labels_bin", "stage_labels", "onsets_sec", "sfreq"}
+    assert cached["signals"].dtype == np.float32
+    assert cached["signals"].shape == (841, 3, 3000)
+    assert len(cached["labels_bin"]) == 841
+
+
+def test_cache_all_records_skips_already_cached_files(tmp_path: Path, sc_sample: dict) -> None:
+    """Un 2e appel sur le même enregistrement, sans --force, ne doit PAS
+    re-exécuter build_record_arrays() (ça reparserait l'EDF pour rien), on le
+    vérifie en corrompant volontairement le fichier .npz existant avec un contenu
+    différent : si cache_all_records() le réécrivait quand même, notre valeur
+    factice disparaîtrait."""
+    index = pd.DataFrame(
+        [
+            {
+                "record_id": "SC4001E",
+                "dataset": "SC",
+                "psg_path": sc_sample["psg_path"],
+                "hyp_path": sc_sample["hyp_path"],
+            }
+        ]
+    )
+    cache_dir = tmp_path
+    cache_dir.mkdir(exist_ok=True)
+
+    # Fichier .npz factice avec un contenu reconnaissable, différent du vrai résultat
+    fake_labels = np.array([0, 1, 1])
+    np.savez_compressed(
+        cache_dir / "SC4001E.npz",
+        signals=np.zeros((3, 3, 3000), dtype=np.float32),
+        labels_bin=fake_labels,
+        stage_labels=np.array(["Sleep stage W", "Sleep stage R", "Sleep stage R"]),
+        onsets_sec=np.array([0, 30, 60]),
+        sfreq=100.0,
+    )
+
+    cache_all_records(index, cache_dir=cache_dir, force=False)
+
+    cached = np.load(cache_dir / "SC4001E.npz")
+    assert np.array_equal(cached["labels_bin"], fake_labels)  # pas écrasé
+
+
+def test_cache_all_records_force_overwrites_existing_cache(tmp_path: Path, sc_sample: dict) -> None:
+    """Avec force=True, le fichier .npz factice DOIT être écrasé par le vrai résultat"""
+    index = pd.DataFrame(
+        [
+            {
+                "record_id": "SC4001E",
+                "dataset": "SC",
+                "psg_path": sc_sample["psg_path"],
+                "hyp_path": sc_sample["hyp_path"],
+            }
+        ]
+    )
+    cache_dir = tmp_path
+    cache_dir.mkdir(exist_ok=True)
+    np.savez_compressed(cache_dir / "SC4001E.npz", labels_bin=np.array([0]))
+
+    cache_all_records(index, cache_dir=cache_dir, force=True)
+
+    cached = np.load(cache_dir / "SC4001E.npz")
+    assert len(cached["labels_bin"]) == 841  # le vrai résultat, pas le [0] factice
