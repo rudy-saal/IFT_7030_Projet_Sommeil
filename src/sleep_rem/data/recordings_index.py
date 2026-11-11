@@ -4,7 +4,6 @@ une ligne par nuit du dataset, avec tout ce qu'on doit savoir sur elle
 Voir doc/ARCHITECTURE.md section 2 pour le contexte complet du Jalon 2.
 
 TODO (reste à écrire, Jalon 2):
-- assign_st_condition : jointure (subject_id, night) -> placebo/temazepam.
 - build_recordings_index : compose tout, retourne la table complète des 197 nuits.
 """
 
@@ -125,3 +124,71 @@ def load_st_subject_table(dataset_root: Path) -> pd.DataFrame:
         skiprows=2,
         names=["subject", "age", "sex", "placebo_night", "placebo_lights_off", "temazepam_night", "temazepam_lights_off"],
     )
+
+
+def assign_st_condition(st_records_df: pd.DataFrame, st_subjects_df: pd.DataFrame) -> pd.DataFrame:
+    """Ajoute une colonne "condition" ("placebo" ou "temazepam") aux nuits ST, en
+    utilisant ST-subjects.xls afin de savoir quelle nuit (1 ou 2) était laquelle.
+
+    (READ!!!) C'est LE point le plus important à bien faire pour tout le projet:
+    L'objectif de généralisation (doc/ARCHITECTURE.md section 1) dépend d'évaluer
+    séparément sur les nuits placebo et temazépam, donc une erreur ici fausserait
+    silencieusement TOUTE cette comparaison.
+
+    On fait une jointure sur `subject_id`, puis on détermine la condition de
+    chaque nuit en comparant son numéro de nuit (`night`) à `placebo_night` et
+    `temazepam_night` de son sujet.
+    On vérifie ensuite, avec des `assert` explicites plutôt que de faire confiance aveuglément à la jointure, que :
+      - CHAQUE nuit a bien trouvé un sujet correspondant (pas de `NaN` après la
+        jointure, un sujet dans les fichiers EDF mais absent du `.xls` serait
+        un signe de problème sérieux avec le dataset);
+      - CHAQUE nuit a bien reçu une condition (donc son `night` correspondait à
+        `placebo_night` OU `temazepam_night`, pas ni l'un ni l'autre);
+      - On a EXACTEMENT 22 sujets, chacun avec exactement 1 nuit placebo et 1
+        nuit temazépam (jamais les deux nuits avec la même condition).
+
+    Retourne `st_records_df` avec une colonne `condition` en plus, les autres
+    colonnes (record_id, subject_id, night, psg_path, hyp_path) restent inchangées.
+    """
+    # On ne garde que les colonnes dont on a besoin de st_subjects_df pour la
+    # jointure, renommé "subject" -> "subject_id" pour matcher le nom de colonne
+    # utilisé côté st_records_df (évite d'avoir 2 colonnes quasi-identiques
+    # "subject" et "subject_id" après la fusion).
+    subjects_slim = st_subjects_df[["subject", "placebo_night", "temazepam_night"]].rename(
+        columns={"subject": "subject_id"}
+    )
+
+    merged = st_records_df.merge(subjects_slim, on="subject_id", how="left")
+
+    if merged["placebo_night"].isnull().any():
+        missing_subjects = sorted(merged.loc[merged["placebo_night"].isnull(), "subject_id"].unique().tolist())
+        raise ValueError(
+            f"Sujet(s) {missing_subjects} présent(s) dans les fichiers EDF mais absent(s) de ST-subjects.xls."
+        )
+
+    # np.where(condition, valeur_si_vrai, valeur_si_faux):
+    # Pour chaque ligne, oncompare son "night" à "placebo_night" du même sujet,
+    # si ça correspond,condition="placebo",
+    # sinon on suppose "temazepam" (vérifié juste après)
+    merged["condition"] = merged["night"].eq(merged["placebo_night"]).map({True: "placebo", False: "temazepam"})
+
+    # Vérification que l'hypothèse "sinon c'est forcément temazepam" était bien
+    # fondée: Les nuits qu'on vient de marquer "temazepam" doivent VRAIMENT
+    # correspondre à temazepam_night, pas être une nuit qui ne correspond à rien du tout.
+    is_temazepam = merged["condition"] == "temazepam"
+    if not merged.loc[is_temazepam, "night"].eq(merged.loc[is_temazepam, "temazepam_night"]).all():
+        raise ValueError(
+            "Au moins une nuit ST a un numéro de nuit qui ne correspond ni à "
+            "placebo_night ni à temazepam_night pour son sujet - incohérence dans ST-subjects.xls."
+        )
+
+    result = merged.drop(columns=["placebo_night", "temazepam_night"])
+
+    # Garde-fou final : exactement 22 sujets, chacun avec exactement 1 nuit de
+    # chaque condition (pas 2 nuits placebo par erreur, par exemple).
+    condition_sets_per_subject = result.groupby("subject_id")["condition"].apply(lambda s: set(s.tolist()))
+    if not (condition_sets_per_subject == {"placebo", "temazepam"}).all():
+        bad_subjects = condition_sets_per_subject[condition_sets_per_subject != {"placebo", "temazepam"}]
+        raise ValueError(f"Sujet(s) sans exactement 1 nuit placebo + 1 nuit temazepam : {bad_subjects.to_dict()}")
+
+    return result

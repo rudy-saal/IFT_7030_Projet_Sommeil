@@ -8,8 +8,10 @@ et on vérifie les VRAIS comptes (153/44, etc.) sur le vrai dataset séparément
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from sleep_rem.data.recordings_index import (
+    assign_st_condition,
     discover_sc_records,
     discover_st_records,
     load_sc_subject_table,
@@ -119,3 +121,47 @@ def test_load_st_subject_table_matches_jalon0_findings(dataset_root: Path) -> No
     ]
     # placebo_night + temazepam_night doit toujours valoir 3 (c'est-à-dire {1,2})
     assert (df["placebo_night"] + df["temazepam_night"] == 3).all()
+
+
+def test_assign_st_condition_normal_case() -> None:
+    """Cas simple à la main : 1 sujet, nuit 1 = placebo, nuit 2 = temazepam."""
+    st_records_df = pd.DataFrame({"subject_id": [1, 1], "night": [1, 2]})
+    st_subjects_df = pd.DataFrame({"subject": [1], "placebo_night": [1], "temazepam_night": [2]})
+
+    result = assign_st_condition(st_records_df, st_subjects_df)
+
+    assert result.set_index("night")["condition"].to_dict() == {1: "placebo", 2: "temazepam"}
+
+
+def test_assign_st_condition_raises_on_missing_subject() -> None:
+    """Un sujet présent dans les fichiers EDF mais absent de ST-subjects.xls doit
+    lever une erreur claire, pas produire une ligne avec condition=NaN silencieuse."""
+    st_records_df = pd.DataFrame({"subject_id": [1, 2], "night": [1, 1]})
+    st_subjects_df = pd.DataFrame({"subject": [1], "placebo_night": [1], "temazepam_night": [2]})  # sujet 2 absent
+
+    with pytest.raises(ValueError, match="2"):
+        assign_st_condition(st_records_df, st_subjects_df)
+
+
+def test_assign_st_condition_raises_on_inconsistent_night_number() -> None:
+    """Si le numéro de nuit d'un enregistrement ne correspond NI à placebo_night
+    NI à temazepam_night pour son sujet, c'est une incohérence dans les données -
+    on ne doit pas deviner silencieusement une condition au hasard."""
+    st_records_df = pd.DataFrame({"subject_id": [1, 1], "night": [1, 3]})  # nuit 3 n'existe pas pour ce sujet
+    st_subjects_df = pd.DataFrame({"subject": [1], "placebo_night": [1], "temazepam_night": [2]})
+
+    with pytest.raises(ValueError):
+        assign_st_condition(st_records_df, st_subjects_df)
+
+
+def test_assign_st_condition_on_real_dataset(dataset_root: Path) -> None:
+    """Bout à bout sur le vrai dataset : 44 nuits, exactement 22 placebo + 22
+    temazepam, aucune valeur manquante."""
+    st_records_df = discover_st_records(dataset_root)
+    st_subjects_df = load_st_subject_table(dataset_root)
+
+    result = assign_st_condition(st_records_df, st_subjects_df)
+
+    assert len(result) == 44
+    assert result["condition"].value_counts().to_dict() == {"placebo": 22, "temazepam": 22}
+    assert not result["condition"].isnull().any()
