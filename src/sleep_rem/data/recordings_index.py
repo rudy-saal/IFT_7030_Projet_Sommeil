@@ -3,8 +3,6 @@ une ligne par nuit du dataset, avec tout ce qu'on doit savoir sur elle
 (sujet, SC ou ST, chemin des fichiers).
 Voir doc/ARCHITECTURE.md section 2 pour le contexte complet du Jalon 2.
 
-TODO (reste à écrire, Jalon 2):
-- build_recordings_index : compose tout, retourne la table complète des 197 nuits.
 """
 
 from pathlib import Path
@@ -192,3 +190,36 @@ def assign_st_condition(st_records_df: pd.DataFrame, st_subjects_df: pd.DataFram
         raise ValueError(f"Sujet(s) sans exactement 1 nuit placebo + 1 nuit temazepam : {bad_subjects.to_dict()}")
 
     return result
+
+
+# Ordre de colonnes fixe pour la table finale à traiter, avoir un ordre prévisible facilite
+# la lecture (exemple: print(df.head())) et évite toute dépendance accidentelle à
+# l'ordre dans lequel pandas a assemblé les colonnes en interne.
+RECORDINGS_INDEX_COLUMNS = ["record_id", "dataset", "subject_id", "night", "condition", "psg_path", "hyp_path"]
+
+
+def build_recordings_index(dataset_root: Path) -> pd.DataFrame:
+    """Compose tout ce qui précède: Construit la table complète des 197 nuits du
+    dataset (153 SC + 44 ST), c'est la fonction que `scripts/preprocess.py`
+    va appeller pour produire `data/metadata/recordings.parquet`
+
+    Pour les nuits SC, la colonne "condition" est `None`, il n'y a pas de notion
+    de condition médicamenteuse pour ce sous-ensemble (sujets sains, sans
+    intervention).
+    Seules les nuits ST ont une vraie valeur ("placebo" ou
+    "temazepam"), via assign_st_condition() (voire étape précédente).
+    """
+    sc_records = discover_sc_records(dataset_root)
+    sc_records["condition"] = None
+
+    st_records = discover_st_records(dataset_root)
+    st_subjects = load_st_subject_table(dataset_root)
+    st_records = assign_st_condition(st_records, st_subjects)
+
+    # pd.concat empile les deux DataFrames l'un sous l'autre (SC puis ST).
+    # ignore_index=True réindexe de 0 à 196 plutôt que de garder les index
+    # d'origine de chaque morceau (qui se chevaucheraient sinon, ex. deux lignes
+    # d'index 0, une pour SC et une pour ST).
+    index = pd.concat([sc_records, st_records], ignore_index=True)
+
+    return index[RECORDINGS_INDEX_COLUMNS]

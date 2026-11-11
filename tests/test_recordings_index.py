@@ -11,7 +11,9 @@ import pandas as pd
 import pytest
 
 from sleep_rem.data.recordings_index import (
+    RECORDINGS_INDEX_COLUMNS,
     assign_st_condition,
+    build_recordings_index,
     discover_sc_records,
     discover_st_records,
     load_sc_subject_table,
@@ -165,3 +167,20 @@ def test_assign_st_condition_on_real_dataset(dataset_root: Path) -> None:
     assert len(result) == 44
     assert result["condition"].value_counts().to_dict() == {"placebo": 22, "temazepam": 22}
     assert not result["condition"].isnull().any()
+
+
+def test_build_recordings_index_on_real_dataset(dataset_root: Path) -> None:
+    """Bout à bout complet : 197 nuits, bonnes colonnes, condition seulement
+    remplie pour ST, record_id unique (aucune collision entre préfixes SC/ST)."""
+    index = build_recordings_index(dataset_root)
+
+    assert len(index) == 197
+    assert list(index.columns) == RECORDINGS_INDEX_COLUMNS
+    assert index["record_id"].nunique() == 197  # aucun doublon
+
+    sc_rows = index[index["dataset"] == "SC"]
+    st_rows = index[index["dataset"] == "ST"]
+    assert len(sc_rows) == 153
+    assert len(st_rows) == 44
+    assert sc_rows["condition"].isnull().all()  # pas de condition pour SC
+    assert not st_rows["condition"].isnull().any()  # toujours une condition pour ST
