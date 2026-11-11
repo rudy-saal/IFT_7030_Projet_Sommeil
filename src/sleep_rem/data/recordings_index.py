@@ -4,8 +4,6 @@ une ligne par nuit du dataset, avec tout ce qu'on doit savoir sur elle
 Voir doc/ARCHITECTURE.md section 2 pour le contexte complet du Jalon 2.
 
 TODO (reste à écrire, Jalon 2):
-- load_sc_subject_table / load_st_subject_table : extrait en fonctions réutilisables
-  la lecture des .xls déjà validée au Jalon 0 (scripts/00_inspect_subject_xls.py).
 - assign_st_condition : jointure (subject_id, night) -> placebo/temazepam.
 - build_recordings_index : compose tout, retourne la table complète des 197 nuits.
 """
@@ -82,3 +80,48 @@ def discover_st_records(dataset_root: Path) -> pd.DataFrame:
     ST-subjects.xls en plus de cette liste de fichiers.
     """
     return _discover_records(dataset_root / "sleep-telemetry", "ST")
+
+
+def load_sc_subject_table(dataset_root: Path) -> pd.DataFrame:
+    """Lit `SC-subjects.xls`: C-à-d les métadonnées des sujets Sleep Cassette.
+
+    Fichier `.xls` simple (une seule ligne d'en-tête, pas de piège comme pour
+    ST-subjects.xls) - lecture directement validée au Jalon 0
+    (scripts/00_inspect_subject_xls.py).
+    Colonnes : subject, night, age, "sex (F=1)", LightsOff.
+    153 lignes (78 sujets uniques, dont 3 n'ont qu'une seule nuit, voir doc/ARCHITECTURE.md section 2).
+
+    `engine="xlrd"` est nécessaire car `.xls` est un format Excel "legacy",
+    `openpyxl` (le moteur par défaut qu'utilise pandas) ne sait lire que les `.xlsx` plus
+    récents.
+    """
+    return pd.read_excel(dataset_root / "SC-subjects.xls", engine="xlrd")
+
+
+def load_st_subject_table(dataset_root: Path) -> pd.DataFrame:
+    """Lit `ST-subjects.xls`: C-à-d les métadonnées des sujets Sleep Telemetry, avec
+    l'information clé qu'on ne trouve nulle part ailleurs: Quelle nuit (1 ou 2)
+    de chaque sujet était la nuit placebo, et laquelle était la nuit temazépam.
+
+    Ce fichier a une particularité découverte au Jalon 0: ses 2 premières lignes
+    sont des en-têtes FUSIONNÉS (un en-tête général du genre "Placebo night" qui
+    chapeaute 2 sous-colonnes), pas une simple ligne d'en-tête comme SC-subjects.xls.
+    `pd.read_excel(..., engine="xlrd")` seul donnerait des noms de colonnes
+    inutilisables ("Unnamed: 1", etc.).
+    La lecture correcte, déjà validée au Jalon 0,
+    consiste à ignorer ces 2 lignes d'en-tête (`skiprows=2`) et à nommer
+    nous-mêmes les colonnes (`header=None, names=[...]`).
+
+    Retourne 22 lignes (1 par sujet), colonnes: subject, age, sex,
+    placebo_night, placebo_lights_off, temazepam_night, temazepam_lights_off.
+    `placebo_night`/`temazepam_night` valent 1 ou 2 (numéro de nuit) et sont
+    toujours complémentaires (placebo_night + temazepam_night == 3),
+    déjà vérifié au Jalon 0.
+    """
+    return pd.read_excel(
+        dataset_root / "ST-subjects.xls",
+        engine="xlrd",
+        header=None,
+        skiprows=2,
+        names=["subject", "age", "sex", "placebo_night", "placebo_lights_off", "temazepam_night", "temazepam_lights_off"],
+    )

@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from sleep_rem.data.recordings_index import discover_sc_records, discover_st_records
+from sleep_rem.data.recordings_index import (
+    discover_sc_records,
+    discover_st_records,
+    load_sc_subject_table,
+    load_st_subject_table,
+)
 
 
 def test_discover_sc_records_on_fake_files(tmp_path: Path) -> None:
@@ -80,3 +85,37 @@ def test_discover_st_records_matches_expected_counts_on_real_dataset(dataset_roo
     # chaque sujet doit avoir exactement 2 nuits (1 et 2)
     nights_per_subject = df.groupby("subject_id")["night"].apply(lambda s: sorted(s.tolist()))
     assert (nights_per_subject == pd.Series([[1, 2]] * 22, index=nights_per_subject.index)).all()
+
+
+def test_load_sc_subject_table_matches_jalon0_findings(dataset_root: Path) -> None:
+    """Reconfirme en code testé ce que scripts/00_inspect_subject_xls.py avait
+    découvert manuellement au Jalon 0 : 153 lignes, 78 sujets uniques, 3 sujets
+    à une seule nuit."""
+    df = load_sc_subject_table(dataset_root)
+
+    assert len(df) == 153
+    assert df["subject"].nunique() == 78
+    assert list(df.columns) == ["subject", "night", "age", "sex (F=1)", "LightsOff"]
+
+    nights_per_subject = df.groupby("subject").size()
+    single_night_subjects = sorted(nights_per_subject[nights_per_subject == 1].index.tolist())
+    assert single_night_subjects == [13, 36, 52]
+
+
+def test_load_st_subject_table_matches_jalon0_findings(dataset_root: Path) -> None:
+    """Reconfirme en code testé la lecture spéciale (en-tête fusionné) découverte
+    au Jalon 0 : 22 sujets, placebo_night/temazepam_night toujours complémentaires."""
+    df = load_st_subject_table(dataset_root)
+
+    assert len(df) == 22
+    assert list(df.columns) == [
+        "subject",
+        "age",
+        "sex",
+        "placebo_night",
+        "placebo_lights_off",
+        "temazepam_night",
+        "temazepam_lights_off",
+    ]
+    # placebo_night + temazepam_night doit toujours valoir 3 (c'est-à-dire {1,2})
+    assert (df["placebo_night"] + df["temazepam_night"] == 3).all()
