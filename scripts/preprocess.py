@@ -25,6 +25,7 @@ from tqdm import tqdm
 
 from sleep_rem.data.edf_loader import build_record_arrays
 from sleep_rem.data.recordings_index import build_recordings_index
+from sleep_rem.data.splits import split_sc_by_subject, split_st_by_condition
 
 # Force stdout en UTF-8 sur Windows, la console n'est pas toujours UTF-8 par
 # défaut, ce qui ferait afficher les caractères accentués comme des symboles
@@ -60,6 +61,15 @@ def build_and_save_recordings_index() -> Path:
     """
     dataset_root = load_dataset_root()
     index = build_recordings_index(dataset_root)
+
+    # Ajoute la colonne "split" (train/val/test pour SC par sujet, "test" pour
+    # toutes les lignes ST), voir src/sleep_rem/data/splits.py.
+    # On le fait ici, avant de sauvegarder,
+    # pour que recordings.parquet contienne TOUJOURS cette
+    # colonne : une seule source de vérité, pas de fichier de splits séparé à
+    # garder synchronisé.
+    index = split_sc_by_subject(index)
+    index = split_st_by_condition(index)
 
     # Le format parquet ne sait stocker que des types "simples" (str, int, etc.),
     # pas des objets Python arbitraires comme pathlib.Path - on les convertit donc

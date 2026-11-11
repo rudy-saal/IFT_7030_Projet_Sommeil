@@ -32,7 +32,16 @@ def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None
 
     reloaded = pd.read_parquet(out_path)
     assert len(reloaded) == 197
-    assert list(reloaded.columns) == ["record_id", "dataset", "subject_id", "night", "condition", "psg_path", "hyp_path"]
+    assert list(reloaded.columns) == [
+        "record_id",
+        "dataset",
+        "subject_id",
+        "night",
+        "condition",
+        "psg_path",
+        "hyp_path",
+        "split",
+    ]
     assert reloaded["dataset"].value_counts().to_dict() == {"SC": 153, "ST": 44}
     assert reloaded["condition"].isnull().sum() == 153  # Toutes les nuits SC
     assert reloaded["condition"].notnull().sum() == 44  # Toutes les nuits ST
