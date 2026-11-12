@@ -16,7 +16,15 @@ Pour le GPU (RTX 2080 Ti / CUDA 12.6), installer torch séparément :
 pip install torch --index-url https://download.pytorch.org/whl/cu126
 ```
 
-Copier `configs/paths.example.yaml` vers `configs/paths.local.yaml` (gitignored) et y mettre le chemin local vers le dataset Sleep-EDF Expanded extrait.
+Copier `configs/paths.example.yaml` vers `configs/paths.local.yaml` (gitignored) et y mettre le chemin local vers le dataset Sleep-EDF Expanded extrait (il faut l'avoir téléchargé vous-même au préalable — PhysioNet, ~8.2 GB, pas dans ce repo).
+
+**Construire votre cache local** (obligatoire avant de pouvoir utiliser `composition.py` ou écrire/tester un modèle) :
+```bash
+python scripts/preprocess.py
+```
+Prend environ 7 minutes sur un dataset complet. Construit `data/metadata/recordings.parquet` (déjà versionné dans le repo, donc normalement déjà à jour après un `git pull` — ce script le régénère quand même) et surtout `data/processed/*.npz` (le cache des 197 nuits prétraitées, **~3.4 GB, gitignored** — chacun doit le générer soi-même, ce n'est pas dans git).
+
+**Valider que votre setup fonctionne** : `pytest` — si tout passe (la suite complète inclut des tests qui lisent le vrai cache), votre environnement est prêt pour le Jalon 3.
 
 ## Structure
 
@@ -25,8 +33,25 @@ Copier `configs/paths.example.yaml` vers `configs/paths.local.yaml` (gitignored)
 - `scripts/` — `preprocess.py` (construit le cache + `recordings.parquet`), `run_experiment.py` (point d'entrée unique), `run_all_experiments.sh` (grille complète).
 - `results/comparison_table.csv` — une ligne par run, alimente les tableaux/figures du rapport.
 
+## Jalon 3 — implémenter les modèles
+
+Voir `doc/ARCHITECTURE.md` sections 3-6 pour les specs (familles de modèles, hyperparamètres AttnSleep) et le fichier de plan pour le détail des étapes par piste. Point d'entrée commun pour charger des données d'entraînement, une fois votre cache construit (voir ci-dessus) :
+
+```python
+from sleep_rem.data.composition import get_split_arrays, get_split_dataset
+
+# Piste classique/XGBoost : matrice numpy
+arrays = get_split_arrays("sc", "train", "eeg_eog")  # {"signals", "labels", "record_id_per_epoch"}
+
+# Piste CNN1D/AttnSleep : Dataset PyTorch
+dataset = get_split_dataset("sc", "val", "eeg_eog")
+```
+
+Pour évaluer : `src/sleep_rem/evaluation/metrics.py::compute_metrics(y_true, y_pred)` et `majority_class_floor(y_true)` — tout modèle doit battre ce plancher.
+
 ## État actuel
 
-- ✅ Jalon 0 : structure des `.xls` de métadonnées confirmée (voir `doc/ARCHITECTURE.md` section 2).
-- ⬜ Jalon 1 : smoke test sur un sujet SC (`notebooks/00_eda_hypnogram_vs_signal.ipynb`).
-- ⬜ Jalon 2+ : voir les TODO dans `src/sleep_rem/` et `scripts/`.
+- ✅ Jalon 0 : structure des `.xls` de métadonnées confirmée.
+- ✅ Jalon 1 : pipeline EDF complet et testé, validé visuellement.
+- ✅ Jalon 2 : cache complet (197 nuits), `recordings.parquet`, splits.
+- 🔄 Jalon 3 (en cours) : `composition.py` et `metrics.py` prêts. Reste : baseline+XGBoost, CNN1D+harnais d'entraînement, AttnSleep (voir `doc/ARCHITECTURE.md` et le fichier de plan).
