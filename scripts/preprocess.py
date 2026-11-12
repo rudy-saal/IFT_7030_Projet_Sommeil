@@ -23,6 +23,7 @@ import pandas as pd
 import yaml
 from tqdm import tqdm
 
+from sleep_rem.data.composition import load_recordings_index
 from sleep_rem.data.edf_loader import build_record_arrays
 from sleep_rem.data.recordings_index import build_recordings_index
 from sleep_rem.data.splits import split_sc_by_subject, split_st_by_condition
@@ -88,26 +89,6 @@ def build_and_save_recordings_index() -> Path:
     print(index["dataset"].value_counts().to_dict())
 
     return out_path
-
-
-def load_recordings_index() -> pd.DataFrame:
-    """Relit `recordings.parquet` depuis le disque (déjà construit par
-    build_and_save_recordings_index()) et reconvertit les colonnes de chemin
-    (stockées en texte dans le parquet) en vrais objets `Path`
-
-    On relit depuis le disque plutôt que de réutiliser directement le DataFrame
-    en mémoire : ça garde `recordings.parquet` comme LA source de vérité unique,
-    si quelqu'un veut relancer juste la mise en cache sans reconstruire l'index
-    (ou inspecter manuellement le fichier entre les deux étapes), ça marche pareil
-    """
-    path = REPO_ROOT / "data" / "metadata" / "recordings.parquet"
-    if not path.exists():
-        raise FileNotFoundError(f"{path} introuvable - lance d'abord build_and_save_recordings_index().")
-
-    df = pd.read_parquet(path)
-    df["psg_path"] = df["psg_path"].apply(Path)
-    df["hyp_path"] = df["hyp_path"].apply(Path)
-    return df
 
 
 def cache_all_records(index: pd.DataFrame, cache_dir: Path, limit: int | None = None, force: bool = False) -> None:
