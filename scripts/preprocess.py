@@ -20,11 +20,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 from tqdm import tqdm
 
 from sleep_rem.data.composition import load_recordings_index
 from sleep_rem.data.edf_loader import build_record_arrays
+from sleep_rem.data.paths import load_dataset_root
 from sleep_rem.data.recordings_index import build_recordings_index
 from sleep_rem.data.splits import split_sc_by_subject, split_st_by_condition
 
@@ -36,20 +36,6 @@ sys.stdout.reconfigure(encoding="utf-8")
 # Chemin du repo, calculé une fois, pour construire des chemins absolus peu
 # importe le dossier depuis lequel ce script est lancé
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def load_dataset_root() -> Path:
-    """Lit le chemin local du dataset depuis configs/paths.local.yaml, la même
-    logique que dans les scripts d'inspection des Jalons 0 et 1."""
-    paths_file = REPO_ROOT / "configs" / "paths.local.yaml"
-    if not paths_file.exists():
-        raise FileNotFoundError(
-            f"{paths_file} not found. Copy configs/paths.example.yaml to "
-            "configs/paths.local.yaml and point it at your local dataset copy."
-        )
-    with open(paths_file, encoding="utf-8") as f:
-        config = yaml.safe_load(f)
-    return Path(config["dataset_root"])
 
 
 def build_and_save_recordings_index() -> Path:
@@ -78,9 +64,19 @@ def build_and_save_recordings_index() -> Path:
     # .copy() évite de modifier l'objet `index` original par accident
     # (utile si quelqu'un réutilise cettefonction et
     # veut encore le DataFrame avec de vrais Path ensuite)
+    #
+    # Important (correction du 2026-11-19, suite à la review de Mathieu): On
+    # convertit les chemins en RELATIFS à dataset_root avant de les transformer en
+    # texte, pas en chemins absolus comme avant. recordings.parquet est versionné
+    # dans git (contrairement à dataset_root lui-même), un chemin absolu y aurait
+    # gravé le chemin Windows local de la personne qui a lancé ce script (ex. celui
+    # de Louis), ce qui aurait planté chez Mathieu/Rudy après un `git pull`.
+    # .relative_to(dataset_root) fonctionne ici car build_recordings_index() a
+    # construit tous ces chemins À PARTIR de dataset_root (via .glob()), donc
+    # chaque psg_path/hyp_path est garanti être un sous-chemin de dataset_root
     index_to_save = index.copy()
-    index_to_save["psg_path"] = index_to_save["psg_path"].astype(str)
-    index_to_save["hyp_path"] = index_to_save["hyp_path"].astype(str)
+    index_to_save["psg_path"] = index_to_save["psg_path"].apply(lambda p: p.relative_to(dataset_root)).astype(str)
+    index_to_save["hyp_path"] = index_to_save["hyp_path"].apply(lambda p: p.relative_to(dataset_root)).astype(str)
 
     out_path = REPO_ROOT / "data" / "metadata" / "recordings.parquet"
     index_to_save.to_parquet(out_path, index=False)

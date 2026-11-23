@@ -47,6 +47,20 @@ def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None
     assert reloaded["condition"].notnull().sum() == 44  # Toutes les nuits ST
 
 
+def test_build_and_save_recordings_index_stores_relative_paths(dataset_root: Path) -> None:
+    """Correction du 2026-11-19 (review de Mathieu, point 6): recordings.parquet
+    est versionné dans git, donc il ne doit JAMAIS contenir le chemin absolu local
+    de la machine qui l'a généré (ça planterait chez un coéquipier après un `git
+    pull`). On vérifie ici directement sur le fichier brut (sans passer par
+    load_recordings_index(), qui elle recombine exprès avec dataset_root) que les
+    chemins stockés sont bien relatifs."""
+    out_path = build_and_save_recordings_index()
+
+    reloaded = pd.read_parquet(out_path)
+    assert not Path(reloaded.iloc[0]["psg_path"]).is_absolute()
+    assert not Path(reloaded.iloc[0]["hyp_path"]).is_absolute()
+
+
 def test_cache_all_records_writes_valid_npz(tmp_path: Path, sc_sample: dict) -> None:
     """Met en cache UNE nuit (le même échantillon SC utilisé depuis le Jalon 1)
     dans un dossier temporaire, et vérifie le contenu du .npz produit : les bonnes

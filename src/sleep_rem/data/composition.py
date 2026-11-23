@@ -29,6 +29,7 @@ import torch
 import yaml
 
 from sleep_rem.config import CHANNEL_CONFIGS
+from sleep_rem.data.paths import load_dataset_root
 
 # Chemins par défaut, calculés une fois depuis l'emplacement de ce fichier
 # (src/sleep_rem/data/composition.py), pour que les fonctions marchent peu
@@ -49,13 +50,24 @@ def load_recordings_index(path: Path = DEFAULT_RECORDINGS_PATH) -> pd.DataFrame:
     (du "vrai" code de package, réutilisé par les 3 pistes) n'ait pas besoin de
     dépendre d'un script en ligne de commande. scripts/preprocess.py importe
     maintenant cette fonction d'ici plutôt que de la redéfinir.
+
+    Important (correction du 2026-11-19, suite à la revue de Mathieu):
+    `psg_path`/`hyp_path` sont stockés dans le parquet comme des chemins RELATIFS à
+    `dataset_root` (voir scripts/preprocess.py::build_and_save_recordings_index), pas
+    des chemins absolus, sinon le fichier contiendrait le chemin Windows local de la
+    personne qui l'a généré, ce qui planterait chez un autre
+    après un `git pull` puisque recordings.parquet est versionné dans le repo. On les
+    recombine donc ici avec `dataset_root` (lu depuis configs/paths.local.yaml, propre
+    à chaque machine) pour redonner des chemins absolus utilisables, exactement comme
+    avant ce correctif du point de vue du code appelant
     """
     if not path.exists():
         raise FileNotFoundError(f"{path} introuvable - lancer scripts/preprocess.py d'abord.")
 
     df = pd.read_parquet(path)
-    df["psg_path"] = df["psg_path"].apply(Path)
-    df["hyp_path"] = df["hyp_path"].apply(Path)
+    dataset_root = load_dataset_root()
+    df["psg_path"] = df["psg_path"].apply(lambda relative: dataset_root / relative)
+    df["hyp_path"] = df["hyp_path"].apply(lambda relative: dataset_root / relative)
     return df
 
 

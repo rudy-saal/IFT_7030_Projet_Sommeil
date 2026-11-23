@@ -164,6 +164,13 @@ def test_load_recordings_index_on_real_dataset(dataset_root: Path) -> None:
     assert len(df) == 197
     assert isinstance(df.iloc[0]["psg_path"], Path)
 
+    # Correction du 2026-11-19 (review de Mathieu, point 6): recordings.parquet
+    # stocke des chemins RELATIFS (voir test_preprocess.py), load_recordings_index()
+    # doit les recombiner avec dataset_root pour redonner des chemins absolus
+    # utilisables tels quels par le code appelant (ex. build_record_arrays())
+    assert df.iloc[0]["psg_path"].is_absolute()
+    assert df.iloc[0]["psg_path"].exists()
+
 
 def test_get_split_arrays_on_real_sc_train(dataset_root: Path) -> None:
     """Bout à bout : composition "sc" + split "train" + canaux "eeg_only" sur le
