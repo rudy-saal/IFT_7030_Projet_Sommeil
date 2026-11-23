@@ -60,3 +60,16 @@ class AttnSleep(nn.Module):
         pooled = features.mean(dim=1) # (batch, d_model)
 
         return self.classifier(pooled) # (batch, num_classes)
+
+
+def make_attnsleep(in_channels: int) -> AttnSleep:
+    """Factory pour models/registry.py (convention décidée le 2026-11-19, voir le
+    docstring de registry.py) : construit un AttnSleep "frais" (poids initialisés,
+    pas encore entraîné), prêt à être passé à training/train.py::train_torch_model().
+
+    Les autres hyperparamètres (num_classes, d_model, num_heads) gardent leurs
+    valeurs par défaut de AttnSleep.__init__ - déjà calibrées pour notre tâche
+    binaire (voir doc/ARCHITECTURE.md section 5), rien à exposer de plus ici pour
+    l'instant.
+    """
+    return AttnSleep(in_channels=in_channels)

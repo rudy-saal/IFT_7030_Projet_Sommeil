@@ -1,4 +1,10 @@
 filter: "dataset == 'SC' or dataset == 'ST'"
-split: train_val_test  # NOTE: still split by subject_id across the combined set;
-                        # not yet decided whether ST subjects should be forced into
-                        # train or allowed into test too — revisit if this config is used.
+split: train_val_test
+# Décision d'équipe (review de Mathieu, 2026-11-19, point 8): On NE combine PAS
+# SC et ST pour les expériences principales. SC garde son rôle train/val/test
+# habituel, et ST (placebo/temazepam) reste réservé à l'évaluation de
+# généralisation, jamais utilisé pour entraîner ni régler des hyperparamètres.
+# Ce fichier reste présent comme extension future optionnelle, mais n'est utilisé
+# par aucune expérience du Jalon 3/4, s'il est réactivé un jour, il faudra alors
+# trancher comment pondérer SC vs ST dans le split combiné (question encore
+# ouverte, volontairement pas résolue ici tant que ce fichier n'est pas utilisé)

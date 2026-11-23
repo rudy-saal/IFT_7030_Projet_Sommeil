@@ -1,6 +1,9 @@
 """XGBoost on the same classical features as models/classical.py (near-free addition).
 
 TODO (Jalon 3 — Personne A):
-- make_xgboost() -> xgboost.XGBClassifier(scale_pos_weight=<inverse REM frequency>, ...)
+- make_xgboost(in_channels) -> xgboost.XGBClassifier(scale_pos_weight=<inverse REM frequency>, ...)
 Same .fit/.predict interface as classical.py — reuses features/classical_features.py.
+
+`in_channels` is accepted but IGNORED, required only for a uniform call signature
+across every models/registry.py entry (see that file's docstring, decided 2026-11-19).
 """
