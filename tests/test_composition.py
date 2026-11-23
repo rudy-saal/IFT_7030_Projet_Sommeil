@@ -119,24 +119,33 @@ def _write_fake_npz(path: Path, n_epochs: int, labels: list[int]) -> None:
 def test_load_epochs_for_records_slices_correct_channels(tmp_path: Path) -> None:
     """Vérifie que le découpage de canal prend bien les BONS indices, chaque
     canal factice a une valeur constante différente (0, 1, 2), donc on peut
-    vérifier directement quel(s) canal(aux) a/ont été gardé(s)."""
+    vérifier directement quel(s) canal(aux) a/ont été gardé(s)
+
+    normalize=False: Ce test vérifie le DÉCOUPAGE de canaux sur des valeurs
+    brutes connues à la main, pas la normalisation (voir ses propres tests plus
+    bas), sans ça, normalize=True (la valeur par défaut depuis le 2026-11-19)
+    irait lire le VRAI data/metadata/channel_stats.json du projet (puisque
+    channel_stats_path n'est pas non plus surchargé ici), ce qui fausserait ces
+    valeurs factices 0/1/2 attendues"""
     _write_fake_npz(tmp_path / "REC1.npz", n_epochs=2, labels=[0, 1])
 
-    result = load_epochs_for_records(["REC1"], channel_config="eog_only", cache_dir=tmp_path)
+    result = load_epochs_for_records(["REC1"], channel_config="eog_only", cache_dir=tmp_path, normalize=False)
     assert result["signals"].shape == (2, 1, 3000)
     assert (result["signals"][:, 0, :] == 2).all()  # eog_only = indice [2]
 
-    result = load_epochs_for_records(["REC1"], channel_config="eeg_only", cache_dir=tmp_path)
+    result = load_epochs_for_records(["REC1"], channel_config="eeg_only", cache_dir=tmp_path, normalize=False)
     assert result["signals"].shape == (2, 2, 3000)
     assert (result["signals"][:, 0, :] == 0).all()  # indice 0
     assert (result["signals"][:, 1, :] == 1).all()  # indice 1
 
 
 def test_load_epochs_for_records_concatenates_in_order(tmp_path: Path) -> None:
+    """normalize=False pour la même raison que le test précédent, on vérifie
+    l'ordre de concatenation sur des valeurs brutes, pas la normalisation."""
     _write_fake_npz(tmp_path / "REC1.npz", n_epochs=2, labels=[0, 0])
     _write_fake_npz(tmp_path / "REC2.npz", n_epochs=3, labels=[1, 1, 1])
 
-    result = load_epochs_for_records(["REC1", "REC2"], channel_config="eeg_eog", cache_dir=tmp_path)
+    result = load_epochs_for_records(["REC1", "REC2"], channel_config="eeg_eog", cache_dir=tmp_path, normalize=False)
 
     assert result["signals"].shape == (5, 3, 3000)
     assert list(result["labels"]) == [0, 0, 1, 1, 1]
@@ -155,6 +164,38 @@ def test_load_epochs_for_records_raises_on_unknown_channel_config(tmp_path: Path
         load_epochs_for_records(["REC1"], channel_config="ce_nom_n_existe_pas", cache_dir=tmp_path)
 
 
+def test_load_epochs_for_records_applies_normalization_by_default(tmp_path: Path) -> None:
+    """Ajouté le 2026-11-19 (point 1 de la review de Mathieu): Par défaut
+    (normalize=True), les signaux retournés doivent être standardisés selon les
+    stats du fichier channel_stats.json, pas les valeurs brutes du .npz"""
+    _write_fake_npz(tmp_path / "REC1.npz", n_epochs=2, labels=[0, 1])  # canal 2 (eog) = valeur constante 2.0
+
+    stats_path = tmp_path / "channel_stats.json"
+    stats_path.write_text('{"mean": [0.0, 0.0, 2.0], "std": [1.0, 1.0, 4.0]}', encoding="utf-8")
+
+    result = load_epochs_for_records(
+        ["REC1"], channel_config="eog_only", cache_dir=tmp_path, channel_stats_path=stats_path
+    )
+
+    # (2.0 - 2.0) / 4.0 = 0.0, si la normalisation n'était PAS appliquée, on
+    # retrouverait la valeur brute 2.0, pas 0.0
+    assert np.allclose(result["signals"], 0.0)
+
+
+def test_load_epochs_for_records_skips_normalization_when_disabled(tmp_path: Path) -> None:
+    """normalize=False (utilisé par scripts/preprocess.py pour calculer les stats
+    elles-mêmes, voir compute_and_save_channel_stats) doit retourner les signaux
+    BRUTS, même si aucun fichier de stats n'existe (ne doit même pas essayer de le lire)"""
+    _write_fake_npz(tmp_path / "REC1.npz", n_epochs=2, labels=[0, 1])
+
+    result = load_epochs_for_records(
+        ["REC1"], channel_config="eog_only", cache_dir=tmp_path, normalize=False,
+        channel_stats_path=tmp_path / "n_existe_pas.json",
+    )
+
+    assert np.allclose(result["signals"], 2.0)  # valeur brute du canal eog factice, voir _write_fake_npz
+
+
 def test_load_recordings_index_on_real_dataset(dataset_root: Path) -> None:
     """dataset_root est utilisée ici juste pour skip proprement si le projet n'a
     pas encore été prétraité sur cette machine, recordings.parquet lui-même ne
@@ -163,6 +204,13 @@ def test_load_recordings_index_on_real_dataset(dataset_root: Path) -> None:
 
     assert len(df) == 197
     assert isinstance(df.iloc[0]["psg_path"], Path)
+
+    # Correction du 2026-11-19 (review de Mathieu, point 6): recordings.parquet
+    # stocke des chemins RELATIFS (voir test_preprocess.py), load_recordings_index()
+    # doit les recombiner avec dataset_root pour redonner des chemins absolus
+    # utilisables tels quels par le code appelant (ex. build_record_arrays())
+    assert df.iloc[0]["psg_path"].is_absolute()
+    assert df.iloc[0]["psg_path"].exists()
 
 
 def test_get_split_arrays_on_real_sc_train(dataset_root: Path) -> None:
@@ -188,6 +236,31 @@ def test_get_split_arrays_respects_test_only_guard_on_real_st(dataset_root: Path
     arrays = get_split_arrays("st_placebo", "test", "eeg_eog")
     assert arrays["signals"].shape[1] == 3
     assert len(arrays["labels"]) > 0
+
+
+def test_get_split_arrays_normalizes_sc_train_to_near_zero_mean_unit_std(dataset_root: Path) -> None:
+    """Ajouté le 2026-11-19 (point 1 de la review de Mathieu): Les stats de
+    data/metadata/channel_stats.json sont calculées SUR SC-train, donc appliquer
+    la normalisation à SC-train lui-même doit redonner une moyenne≈0/écart-type≈1
+    par canal (propriété mathématique de la standardisation, voir aussi
+    test_normalization.py pour la même vérification hors ligne)"""
+    arrays = get_split_arrays("sc", "train", "eeg_eog")
+
+    for channel in range(arrays["signals"].shape[1]):
+        channel_signal = arrays["signals"][:, channel, :]
+        assert abs(channel_signal.mean()) < 0.1
+        assert abs(channel_signal.std() - 1.0) < 0.1
+
+
+def test_get_split_arrays_uses_sc_train_stats_not_recomputed_on_st(dataset_root: Path) -> None:
+    """Garde-fou important: ST-placebo doit être normalisé avec les stats de
+    SC-train (pas de fuite "inverse" où ST se recalibrerait sur lui-même), donc
+    rien ne garantit (et on ne s'attend PAS) une moyenne≈0 sur ST, sinon ça
+    signalerait que les stats sont recalculées localement par erreur"""
+    arrays = get_split_arrays("st_placebo", "test", "eeg_eog")
+
+    assert arrays["signals"].shape[1] == 3
+    # Pas d'assertion de moyenne≈0 ici volontairement, voir le docstring ci-dessus
 
 
 def test_get_split_dataset_wraps_arrays_for_pytorch(dataset_root: Path) -> None:

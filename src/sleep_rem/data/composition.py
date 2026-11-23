@@ -6,7 +6,7 @@ AttnSleep).
 
 C'est le point de passage commun aux 3 pistes du Milestone 3: Chacune appelle
 `get_split_arrays(...)` (ou `get_split_dataset(...)` côté PyTorch) plutôt que de
-réinventer sa propre façon de lire le cache - un seul endroit à corriger si la
+réinventer sa propre façon de lire le cache, un seul endroit à corriger si la
 logique de chargement change.
 
 Vue d'ensemble du flux :
@@ -29,6 +29,8 @@ import torch
 import yaml
 
 from sleep_rem.config import CHANNEL_CONFIGS
+from sleep_rem.data.normalization import load_channel_stats, normalize_signals
+from sleep_rem.data.paths import load_dataset_root
 
 # Chemins par défaut, calculés une fois depuis l'emplacement de ce fichier
 # (src/sleep_rem/data/composition.py), pour que les fonctions marchent peu
@@ -39,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIGS_DIR = REPO_ROOT / "configs"
 DEFAULT_CACHE_DIR = REPO_ROOT / "data" / "processed"
 DEFAULT_RECORDINGS_PATH = REPO_ROOT / "data" / "metadata" / "recordings.parquet"
+DEFAULT_CHANNEL_STATS_PATH = REPO_ROOT / "data" / "metadata" / "channel_stats.json"
 
 
 def load_recordings_index(path: Path = DEFAULT_RECORDINGS_PATH) -> pd.DataFrame:
@@ -49,13 +52,24 @@ def load_recordings_index(path: Path = DEFAULT_RECORDINGS_PATH) -> pd.DataFrame:
     (du "vrai" code de package, réutilisé par les 3 pistes) n'ait pas besoin de
     dépendre d'un script en ligne de commande. scripts/preprocess.py importe
     maintenant cette fonction d'ici plutôt que de la redéfinir.
+
+    Important (correction du 2026-11-19, suite à la revue de Mathieu):
+    `psg_path`/`hyp_path` sont stockés dans le parquet comme des chemins RELATIFS à
+    `dataset_root` (voir scripts/preprocess.py::build_and_save_recordings_index), pas
+    des chemins absolus, sinon le fichier contiendrait le chemin Windows local de la
+    personne qui l'a généré, ce qui planterait chez un autre
+    après un `git pull` puisque recordings.parquet est versionné dans le repo. On les
+    recombine donc ici avec `dataset_root` (lu depuis configs/paths.local.yaml, propre
+    à chaque machine) pour redonner des chemins absolus utilisables, exactement comme
+    avant ce correctif du point de vue du code appelant
     """
     if not path.exists():
         raise FileNotFoundError(f"{path} introuvable - lancer scripts/preprocess.py d'abord.")
 
     df = pd.read_parquet(path)
-    df["psg_path"] = df["psg_path"].apply(Path)
-    df["hyp_path"] = df["hyp_path"].apply(Path)
+    dataset_root = load_dataset_root()
+    df["psg_path"] = df["psg_path"].apply(lambda relative: dataset_root / relative)
+    df["hyp_path"] = df["hyp_path"].apply(lambda relative: dataset_root / relative)
     return df
 
 
@@ -115,7 +129,11 @@ def select_split(filtered_df: pd.DataFrame, split: str, config: dict) -> pd.Data
 
 
 def load_epochs_for_records(
-    record_ids: list[str], channel_config: str, cache_dir: Path = DEFAULT_CACHE_DIR
+    record_ids: list[str],
+    channel_config: str,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    normalize: bool = True,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
 ) -> dict:
     """Charge et concatène les époques de plusieurs nuits déjà en cache
     (data/processed/<record_id>.npz, voir scripts/preprocess.py au Jalon 2).
@@ -127,6 +145,16 @@ def load_epochs_for_records(
     moment de la mise en cache (comme prévu depuis le Jalon 2 : un seul fichier
     de cache par nuit, peu importe combien de configurations de canaux on finit
     par tester).
+
+    `normalize=True` (par défaut): Standardise chaque canal `(x - moyenne) /
+    écart-type`, avec des statistiques calculées UNE SEULE FOIS sur SC-train (voir
+    data/normalization.py et scripts/preprocess.py), peu importe quelle composition
+    est demandée ici (SC-train/val/test, ST-placebo/temazepam, etc. utilisent
+    toujours les MÊMES statistiques, jamais recalculées, pour éviter toute fuite de
+    données). `normalize=False` n'existe que pour scripts/preprocess.py lui-même,
+    qui en a besoin pour charger les signaux BRUTS de SC-train afin de calculer ces
+    statistiques en premier lieu (sinon on aurait besoin des statistiques pour
+    calculer les statistiques)
 
     Retourne un dict :
       - "signals" : (N_époques, n_canaux, 3000) float32
@@ -158,8 +186,13 @@ def load_epochs_for_records(
         labels_per_record.append(labels)
         record_id_per_epoch.extend([record_id] * len(labels))
 
+    signals = np.concatenate(signals_per_record, axis=0)
+    if normalize:
+        stats = load_channel_stats(channel_stats_path)
+        signals = normalize_signals(signals, stats, channel_indices)
+
     return {
-        "signals": np.concatenate(signals_per_record, axis=0),
+        "signals": signals,
         "labels": np.concatenate(labels_per_record, axis=0),
         "record_id_per_epoch": np.array(record_id_per_epoch),
     }
@@ -172,6 +205,8 @@ def get_split_arrays(
     recordings_df: pd.DataFrame | None = None,
     configs_dir: Path = DEFAULT_CONFIGS_DIR,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    normalize: bool = True,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
 ) -> dict:
     """LA fonction à appeler depuis les 3 pistes du Jalon 3 : compose tout ce qui
     précède en un seul appel.
@@ -186,6 +221,11 @@ def get_split_arrays(
     pour les tests (passer un DataFrame factice) et pour éviter de relire le
     parquet à chaque appel si on enchaîne plusieurs appels (exemple: train puis val
     puis test) dans un même script.
+
+    `normalize`/`channel_stats_path` sont relayés tels quels à
+    load_epochs_for_records() (voir ce fichier), par défaut, TOUTE composition
+    (SC comme ST) est normalisée avec les MÊMES statistiques (calculées une seule
+    fois sur SC-train), jamais recalculées localement
     """
     config = load_composition_config(data_config_name, configs_dir)
 
@@ -196,7 +236,9 @@ def get_split_arrays(
     selected = select_split(filtered, split, config)
 
     record_ids = selected["record_id"].tolist()
-    return load_epochs_for_records(record_ids, channel_config, cache_dir)
+    return load_epochs_for_records(
+        record_ids, channel_config, cache_dir, normalize=normalize, channel_stats_path=channel_stats_path
+    )
 
 
 class SleepEpochsDataset(torch.utils.data.Dataset):
@@ -228,8 +270,8 @@ def get_split_dataset(data_config_name: str, split: str, channel_config: str, **
     SleepEpochsDataset prêt pour un DataLoader, le point d'entrée pour les
     pistes CNN1D et AttnSleep plutôt que la matrice numpy brute.
 
-    `**kwargs` relaie `recordings_df`/`configs_dir`/`cache_dir` à get_split_arrays()
-    si besoin (exemple: dans les tests).
+    `**kwargs` relaie `recordings_df`/`configs_dir`/`cache_dir`/`normalize`/
+    `channel_stats_path` à get_split_arrays() si besoin (exemple: dans les tests).
     """
     arrays = get_split_arrays(data_config_name, split, channel_config, **kwargs)
     return SleepEpochsDataset(arrays["signals"], arrays["labels"])

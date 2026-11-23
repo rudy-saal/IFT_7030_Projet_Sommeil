@@ -18,7 +18,9 @@ import pandas as pd
 # chemin de recherche de Python juste pour ce test, afin de pouvoir appeler
 # directement sa fonction plutôt que de lancer un sous-processus
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from preprocess import build_and_save_recordings_index, cache_all_records  # noqa: E402
+from preprocess import build_and_save_recordings_index, cache_all_records, compute_and_save_channel_stats  # noqa: E402
+
+from sleep_rem.data.composition import load_recordings_index  # noqa: E402
 
 
 def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None:
@@ -45,6 +47,45 @@ def test_build_and_save_recordings_index_round_trips(dataset_root: Path) -> None
     assert reloaded["dataset"].value_counts().to_dict() == {"SC": 153, "ST": 44}
     assert reloaded["condition"].isnull().sum() == 153  # Toutes les nuits SC
     assert reloaded["condition"].notnull().sum() == 44  # Toutes les nuits ST
+
+
+def test_build_and_save_recordings_index_stores_relative_paths(dataset_root: Path) -> None:
+    """Correction du 2026-11-19 (review de Mathieu, point 6): recordings.parquet
+    est versionné dans git, donc il ne doit JAMAIS contenir le chemin absolu local
+    de la machine qui l'a généré (ça planterait chez un coéquipier après un `git
+    pull`). On vérifie ici directement sur le fichier brut (sans passer par
+    load_recordings_index(), qui elle recombine exprès avec dataset_root) que les
+    chemins stockés sont bien relatifs."""
+    out_path = build_and_save_recordings_index()
+
+    reloaded = pd.read_parquet(out_path)
+    assert not Path(reloaded.iloc[0]["psg_path"]).is_absolute()
+    assert not Path(reloaded.iloc[0]["hyp_path"]).is_absolute()
+
+
+def test_compute_and_save_channel_stats_on_real_sc_train(tmp_path: Path, dataset_root: Path) -> None:
+    """Ajouté le 2026-11-19 (point 1 de la review de Mathieu): Calcule les vraies
+    statistiques de normalisation sur le vrai cache SC-train, et vérifie des
+    propriétés de bon sens plutôt que des valeurs exactes (qui dépendraient de
+    détails d'implémentation de mne/l'ordre de float32, fragile à tester au
+    chiffre près)
+
+    out_path pointe vers tmp_path (pas le vrai data/metadata/channel_stats.json),
+    contrairement à test_build_and_save_recordings_index_round_trips: Le vrai
+    fichier de stats est déjà régénéré directement via `python scripts/preprocess.py`
+    (voir README), pas besoin que CE test l'écrase à chaque exécution de la suite
+    """
+    index = load_recordings_index()  # a besoin du vrai recordings.parquet + dataset_root
+    cache_dir = Path(__file__).resolve().parents[1] / "data" / "processed"
+    out_path = tmp_path / "channel_stats.json"
+
+    compute_and_save_channel_stats(index, cache_dir, out_path)
+
+    assert out_path.exists()
+    stats = pd.read_json(out_path, typ="series")
+    assert len(stats["mean"]) == 3  # 3 canaux: EEG Fpz-Cz, EEG Pz-Oz, EOG horizontal
+    assert len(stats["std"]) == 3
+    assert all(s > 0 for s in stats["std"])  # un écart-type nul signalerait un bug (canal constant)
 
 
 def test_cache_all_records_writes_valid_npz(tmp_path: Path, sc_sample: dict) -> None:

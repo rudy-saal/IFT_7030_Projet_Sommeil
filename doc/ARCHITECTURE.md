@@ -65,6 +65,46 @@ Le dataset complet (153 SC + 44 ST) est maintenant indexé, mis en cache, et spl
 - **Fractions REM globales** : **SC = 13.2%** (195 479 époques), **ST = 19.7%** (42 471 époques) — du même ordre de grandeur, pas d'écart qui indiquerait un bug. (Pour rappel, l'échantillon unique `SC4001E0` du Jalon 1 donnait 14.9% après trim — l'agrégat sur tout SC est cohérent avec ça.)
 - **Splits** : `split_sc_by_subject()` divise les 78 sujets SC (jamais les nuits individuellement) en train/val/test (70/15/15 visé) → **train=108, val=24, test=21 nuits** sur 153 (l'écart aux proportions exactes vient du fait que 153 nuits ne se divisent pas exactement, et que 3 sujets n'ont qu'une seule nuit à répartir). **Vérifié : aucun sujet SC n'apparaît dans plus d'un split** — le garde-fou anti-fuite de données le plus important du projet. `split_st_by_condition()` assigne `split="test"` à toutes les 44 nuits ST (généralisation uniquement, jamais d'entraînement) ; la distinction placebo/temazepam reste dans la colonne `condition` existante.
 
+### Décisions de méthodologie confirmées suite à la review de code de Mathieu (2026-11-19)
+
+Mathieu a fait relire le code de l'équipe via une session ChatGPT et a soulevé plusieurs
+points. Les décisions suivantes ont été confirmées en équipe (voir aussi la section 2
+ci-dessus pour le contexte dataset):
+
+- **Classe 0 = Wake + NREM, pas NREM seul.** Notre classification binaire est **REM
+  contre Wake+N1+N2+N3/N4 fusionnés** (déjà énoncé en section 2, mais à garder explicite
+  dans toute présentation des résultats), pas "REM vs NREM" au sens strict, qui
+  exclurait le Wake. C'est une décision pragmatique assumée, pas un oubli : refaire les
+  labels pour exclure le Wake (ou passer à 3 classes Wake/NREM/REM) ajouterait de la
+  complexité sans justification suffisante vu le temps disponible. Si le temps le
+  permet au Jalon 4, une évaluation secondaire limitée aux seules époques REM/NREM
+  (Wake exclu) pourrait être ajoutée sans réentraîner les modèles, mais elle demande
+  de retrouver les stades bruts (non conservés dans le cache binarisé actuel,
+  `labels_bin` dans `data/processed/*.npz`), donc pas garanti si le temps manque.
+- **Les 44 nuits ST sont appariées, pas deux échantillons indépendants.** Les 22 sujets
+  ST ont chacun une nuit placebo ET une nuit temazepam (voir `assign_st_condition()`
+  dans `recordings_index.py`), donc toute comparaison placebo vs. temazepam au Jalon 4
+  doit être traitée comme un design appairé (mêmes sujets dans les deux conditions). Au
+  minimum, on rapporte les métriques séparément par condition (section 2) ; si on reste
+  au niveau descriptif (ce qui est acceptable pour ce projet), on évite les conclusions
+  inférentielles/causales fortes qui demanderaient un vrai test statistique appairé.
+- **Le buffer de 30 minutes de Wake (`WAKE_BUFFER_MIN` dans `config.py`) est conservé
+  tel quel**, c'est un protocole courant dans la littérature sur Sleep-EDF (utilisé
+  notamment par AttnSleep et par le prétraitement de TinySleepNet/Supratak). **Mise en
+  garde importante à garder en tête pour l'interprétation des résultats** : ce trim
+  utilise les annotations de référence (hypnogramme humain) pour délimiter la période
+  de sommeil, nos résultats démontrent donc la capacité à distinguer REM/non-REM sur
+  des époques déjà localisées dans le sommeil, **pas encore** un système capable de
+  détecter le REM de façon totalement autonome sur un enregistrement brut non annoté de
+  bout en bout. Cet objectif d'autonomie complète reste intéressant à garder en tête
+  pour la suite du projet. Une analyse de sensibilité (tester une autre durée de buffer)
+  est jugée facultative et, si elle est faite, est prévue en fin de Jalon 4 une fois la
+  grille d'expériences complète.
+- **`configs/data/sc_plus_st.yaml` n'est pas utilisé.** Décision de garder SC et ST
+  séparés pour toutes les expériences principales (SC pour train/val/test, ST réservé à
+  l'évaluation de généralisation, jamais pour entraîner ou régler des
+  hyperparamètres), voir le commentaire mis à jour directement dans ce fichier YAML.
+
 ## 3. Structure du projet (design config-driven)
 
 Le besoin : pouvoir alterner facilement entre familles de modèles et compositions de dataset (SC, ST, SC+ST, ST-placebo, ST-temazepam, etc.) sans dupliquer des scripts par combinaison. La clé : traiter **composition du dataset**, **canaux**, et **modèle** comme 3 axes indépendants, composés à l'exécution plutôt que câblés en dur.
