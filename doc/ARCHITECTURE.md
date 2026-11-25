@@ -105,6 +105,36 @@ ci-dessus pour le contexte dataset):
   l'évaluation de généralisation, jamais pour entraîner ou régler des
   hyperparamètres), voir le commentaire mis à jour directement dans ce fichier YAML.
 
+### Résultats du Jalon 3 — Piste C (AttnSleep), intégration réelle sur SC (2026-11-25)
+
+MRCNN/AFR/TCE/AttnSleep (C.1-C.5) étaient déjà implémentés et testés hors ligne ; cette
+étape (C.6) branche enfin le modèle sur les vraies données SC via le harnais partagé de
+Mathieu (`training/train.py::train_torch_model`, PR fusionnée le 23/11) et confirme que
+tout l'assemblage fonctionne de bout en bout sur GPU.
+
+- **Script** : `scripts/02_train_attnsleep_poc.py` (autonome, pas encore intégré à
+  `scripts/run_experiment.py` qui reste un stub du Jalon 4) : `composition.py` (données
+  déjà normalisées) → `models/registry.py["attnsleep"]` → `WeightedCrossEntropy` (poids
+  de classe calculés sur SC-train seulement) → `train_torch_model` → `evaluation/metrics.py`
+  contre `majority_class_floor`. Flags `--smoke` (sous-ensemble, 3 époques) et `--epochs`
+  (surcharge sur données complètes) utilisés pour valider le pipeline et chronométrer
+  avant de lancer le run de référence (100 époques).
+- **Bug trouvé en cours de route** : `configs/model/attnsleep.yaml` et `cnn1d.yaml`
+  écrivaient `lr: 1e-3` - PyYAML (résolveur YAML 1.1) ne reconnaît ce format comme un
+  float que s'il y a un point décimal ou un exposant à 2 chiffres, donc `1e-3` était lu
+  comme une **chaîne de texte**, faisant planter `torch.optim.Adam(lr=...)` avec un
+  `TypeError` peu clair. Corrigé en `1.0e-3`/`1.0e-4` dans les 2 fichiers.
+- **Résultat (100 époques, batch 128, config `eeg_eog`, RTX 2080 Ti, ~37 min)** sur
+  SC-val : **macro-F1 = 0.849** (plancher classe majoritaire : 0.464), **kappa = 0.70**
+  (dans la zone d'accord inter-expert typique citée en section 6), rappel REM = 0.939,
+  précision REM = 0.623. Le modèle bat largement le plancher - critère de "Jalon 3
+  terminé" pour la Piste C atteint. Le déséquilibre rappel/précision (favorise le rappel)
+  est cohérent avec la pondération de classe (poids REM ≈ 3.95×) et le compromis
+  recherché pour cette tâche (mieux détecter trop de REM que pas assez).
+- **Rappel important** : comme noté plus haut, ce résultat utilise le découpage en
+  époques basé sur les annotations de référence (trim de Wake inclus) - pas encore une
+  évaluation de bout en bout sur un enregistrement brut non annoté.
+
 ## 3. Structure du projet (design config-driven)
 
 Le besoin : pouvoir alterner facilement entre familles de modèles et compositions de dataset (SC, ST, SC+ST, ST-placebo, ST-temazepam, etc.) sans dupliquer des scripts par combinaison. La clé : traiter **composition du dataset**, **canaux**, et **modèle** comme 3 axes indépendants, composés à l'exécution plutôt que câblés en dur.

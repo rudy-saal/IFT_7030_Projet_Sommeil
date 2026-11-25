@@ -1,6 +1,6 @@
 family: torch
 registry_name: cnn1d
 params:
-  lr: 1e-3
+  lr: 1.0e-3  # pas "1e-3", PyYAML le lirait comme une chaîne, pas un float (voir attnsleep.yaml)
   batch_size: 128
   n_epochs: 50
