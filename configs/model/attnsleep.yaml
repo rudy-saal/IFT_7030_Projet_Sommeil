@@ -1,10 +1,14 @@
 family: torch
 registry_name: attnsleep
 params:
-  lr: 1e-3
+  # 1.0e-3 (pas 1e-3) : PyYAML (YAML 1.1) ne reconnaît "1e-3" comme un float que
+  # s'il y a un point décimal ou un exposant à 2 chiffres, sans ça, il est lu
+  # comme une chaîne de texte, ce qui fait planter torch.optim.Adam(lr=...) plus
+  # loin avec un TypeError peu clair ("'<=' not supported between float and str")
+  lr: 1.0e-3
   lr_decay_after_epoch: 10
-  lr_after_decay: 1e-4
-  weight_decay: 1e-3
+  lr_after_decay: 1.0e-4
+  weight_decay: 1.0e-3
   batch_size: 128
   n_epochs: 100
   num_heads: 5
