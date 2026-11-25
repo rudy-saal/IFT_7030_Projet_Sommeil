@@ -112,8 +112,9 @@ MRCNN/AFR/TCE/AttnSleep (C.1-C.5) étaient déjà implémentés et testés hors 
 Mathieu (`training/train.py::train_torch_model`, PR fusionnée le 23/11) et confirme que
 tout l'assemblage fonctionne de bout en bout sur GPU.
 
-- **Script** : `scripts/02_train_attnsleep_poc.py` (autonome, pas encore intégré à
-  `scripts/run_experiment.py` qui reste un stub du Jalon 4) : `composition.py` (données
+- **Script** : `scripts/02_train_attnsleep_poc.py` (autonome, écrit avant que
+  `scripts/run_experiment.py` ne soit implémenté, voir plus bas section 3 pour
+  l'implémentation complète de `run_experiment.py` depuis) : `composition.py` (données
   déjà normalisées) → `models/registry.py["attnsleep"]` → `WeightedCrossEntropy` (poids
   de classe calculés sur SC-train seulement) → `train_torch_model` → `evaluation/metrics.py`
   contre `majority_class_floor`. Flags `--smoke` (sous-ensemble, 3 époques) et `--epochs`
@@ -189,6 +190,8 @@ python scripts/run_experiment.py \
   --train-on sc --eval-on st_placebo,st_temazepam
 ```
 Compose les trois configs, entraîne (ou charge un checkpoint existant pour cette combinaison), évalue sur chaque `--eval-on`, ajoute une ligne à `results/comparison_table.csv`. Cette table alimente directement les figures/tableaux du rapport final.
+
+**Implémenté le 2026-11-25** (Étape 2 de la feuille de route Jalon 4) : dispatch selon la clé `family` de `configs/model/{model}.yaml` (`"torch"` → `training/train.py::train_torch_model`, `"classical"` → `training/train_classical.py::fit_classical` sur des features extraites par `features/classical_features.py::build_feature_matrix`). Checkpoint **déterministe** par combinaison (`results/runs/{model}__{channels}__{train_on}/`, pas un timestamp) : un rerun de la même combinaison recharge le checkpoint au lieu de réentraîner (sauf `--force`), même logique "reprenable" que `cache_all_records()`. `--epochs` surcharge `n_epochs` pour des runs courts de test. Testé de bout en bout (9 tests, `tests/test_run_experiment.py`) : famille `torch` validée réellement (AttnSleep) ; famille `classical` testée contre des dépendances factices en attendant que `features/classical_features.py`/`training/train_classical.py` (Piste A, Rudy) soient implémentés - la vraie branche plantera avec un `ImportError` explicite tant que ce n'est pas fait.
 
 **Références de design (à citer dans la méthodologie du rapport si utile) :** *Designing Machine Learning Systems* (Chip Huyen, O'Reilly) pour la vue d'ensemble (séparation données brutes/transformées, comparaison reproductible de familles de modèles) ; *Machine Learning Design Patterns* (Lakshmanan, Robinson & Munn, O'Reilly) pour le vocabulaire de patterns déjà appliqués ici : *Repeatable Splitting* (split par sujet), *Transform* (`classical_features.py` séparé du reste), *Checkpoints* (reprise après déconnexion sur Colab), *Workflow Pipeline* (`run_experiment.py`).
 
