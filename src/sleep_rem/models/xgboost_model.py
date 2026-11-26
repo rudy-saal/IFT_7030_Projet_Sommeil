@@ -1,3 +1,5 @@
+import xgboost as xgb
+
 """XGBoost on the same classical features as models/classical.py (near-free addition).
 
 TODO (Jalon 3 — Personne A):
@@ -7,3 +9,13 @@ Same .fit/.predict interface as classical.py — reuses features/classical_featu
 `in_channels` is accepted but IGNORED, required only for a uniform call signature
 across every models/registry.py entry (see that file's docstring, decided 2026-11-19).
 """
+
+
+def make_xgboost(in_channels: int):
+    """Factory for an XGBoost baseline model."""
+
+    return xgb.XGBClassifier(
+        scale_pos_weight=1.0,  # TODO: compute inverse REM frequency from training set
+        use_label_encoder=False,
+        eval_metric="logloss",
+    )

@@ -60,7 +60,13 @@ en suivant exactement le même patron que "attnsleep" ci-dessous, par exemple :
 """
 
 from sleep_rem.models.attnsleep.model import make_attnsleep
+from sleep_rem.models.classical import make_logreg, make_random_forest
+from sleep_rem.models.xgboost_model import make_xgboost
 
 REGISTRY: dict = {
     "attnsleep": make_attnsleep,
+    "classical_lr": make_logreg,
+    "classical_rf": make_random_forest,
+    "xgboost": make_xgboost
 }
+
