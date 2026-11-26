@@ -1,4 +1,4 @@
 # Copy this file to configs/paths.local.yaml and point it at YOUR local copy
 # of the extracted Sleep-EDF Expanded dataset (not committed to git — the raw
 # dataset is ~8.2 GB and lives outside this repo on each team member's machine).
-dataset_root: "C:\\Users\\rudyg\\Documents\\School\\Uni\\5th_Masters\\Signal\\sleep-edfx-1.0.0\\sleep-edf-database-expanded-1.0.0"
+dataset_root: "/absolute/path/to/sleep-edf-database-expanded-1.0.0/sleep-edf-database-expanded-1.0.0"
