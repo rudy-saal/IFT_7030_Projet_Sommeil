@@ -1,21 +1,321 @@
-"""Single entry point for every (model x channels x train-on x eval-on) combination.
+"""Point d'entrée unique pour toute combinaison (modèle x canaux x train-on x eval-on)
 
-Usage (once implemented):
+Usage :
     python scripts/run_experiment.py --model attnsleep --channels eeg_eog \\
-        --train-on sc --eval-on st_placebo,st_temazepam
+        --train-on sc --eval-on sc,st_placebo,st_temazepam
 
-TODO (Jalon 3/4):
-- argparse: --model (configs/model/*.yaml name), --channels (configs/channels/*.yaml),
-  --train-on (configs/data/*.yaml), --eval-on (comma-separated list of configs/data/*.yaml).
-- Compose the 3 configs, load/filter data/metadata/recordings.parquet via
-  src/sleep_rem/data/composition.py, build train/val sets via splits.py.
-- model = src.sleep_rem.models.registry.REGISTRY[model_name](**model_params)
-- Train via src/sleep_rem/training/train.py (torch models) or train_classical.py
-  (sklearn/xgboost) — or load an existing checkpoint for this exact combination if
-  one is cached under results/runs/.
-- For each --eval-on composition: evaluate, compute src/sleep_rem/evaluation/metrics.py,
-  append one row to results/comparison_table.csv.
+Compose les 3 configs (`configs/model/*.yaml`, `config.py::CHANNEL_CONFIGS`,
+`configs/data/*.yaml`) via `src/sleep_rem/data/composition.py`, construit le modèle
+via `src/sleep_rem/models/registry.py`, entraîne (ou charge un checkpoint existant
+pour cette EXACTE combinaison modèle/canaux/train-on, voir checkpoint_dir_for() plus
+bas), évalue sur chaque `--eval-on`, et ajoute une ligne à
+`results/comparison_table.csv` par (modèle, canaux, train-on, eval-on).
+
+Dispatch selon la clé "family" de `configs/model/{model}.yaml`:
+  - "torch" (cnn1d, attnsleep): boucle `training/train.py::train_torch_model`
+  - "classical" (classical_lr, classical_rf, xgboost): `.fit()` scikit-learn via
+    `training/train_classical.py::fit_classical`, sur des features extraites par
+    `features/classical_features.py::build_feature_matrix` (pas le signal brut)
+
+Au 2026-11-25, seule la famille "torch" est réellement utilisable de bout en bout
+(AttnSleep est fini; CNN1D de Mathieu ne l'est pas encore). La famille "classical"
+est câblée contre l'interface déjà figée (voir l'exemple dans le docstring de
+composition.py::get_split_arrays), mais `features/classical_features.py` et
+`training/train_classical.py` sont encore des stubs TODO (Piste A, à Rudy), cette
+branche plantera avec un ImportError explicite tant qu'ils ne sont pas implémentés,
+c'est attendu
 """
 
+import argparse
+import json
+import pickle
+import sys
+from pathlib import Path
+
+import pandas as pd
+import torch
+import yaml
+from torch.utils.data import DataLoader
+
+from sleep_rem.config import CHANNEL_CONFIGS, CHANNEL_NAMES
+from sleep_rem.data.composition import get_split_arrays, get_split_dataset
+from sleep_rem.evaluation.metrics import compute_metrics
+from sleep_rem.models.attnsleep.losses import WeightedCrossEntropy, compute_class_weights
+from sleep_rem.models.registry import REGISTRY
+from sleep_rem.training.train import train_torch_model
+
+# Force stdout en UTF-8 sur Windows, voir scripts/preprocess.py pour la même correction
+sys.stdout.reconfigure(encoding="utf-8")
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONFIGS_DIR = REPO_ROOT / "configs"
+RESULTS_DIR = REPO_ROOT / "results"
+RUNS_DIR = RESULTS_DIR / "runs"
+COMPARISON_TABLE_PATH = RESULTS_DIR / "comparison_table.csv"
+
+# Colonnes scalaires de compute_metrics() qu'on garde dans le CSV, confusion_matrix
+# (une liste de listes) n'y va pas, elle reste dans le metrics_{eval_on}.json complet
+# sauvegardé à côté du checkpoint (voir main()), un CSV avec une colonne "liste
+# imbriquée" serait pénible à relire pour les figures du rapport
+COMPARISON_TABLE_COLUMNS = [
+    "model",
+    "channels",
+    "train_on",
+    "eval_on",
+    "macro_f1",
+    "rem_precision",
+    "rem_recall",
+    "rem_f1",
+    "kappa",
+    "accuracy",
+]
+
+
+def load_model_config(name: str) -> dict:
+    """Lit `configs/model/{name}.yaml` (clés attendues : "family", "registry_name",
+    "params", voir configs/model/attnsleep.yaml pour un exemple complet)"""
+    path = CONFIGS_DIR / "model" / f"{name}.yaml"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} introuvable - modèles disponibles dans {CONFIGS_DIR / 'model'}")
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def channel_names_for(channel_config: str) -> list[str]:
+    """Convertit une clé de `CHANNEL_CONFIGS` (exemple: "eeg_only") en la liste de noms de
+    canaux correspondante (ex. ["EEG Fpz-Cz", "EEG Pz-Oz"]), c'est l'interface
+    attendue par `features/classical_features.py::build_feature_matrix()`, déjà
+    figée dans l'exemple du docstring de `composition.py::get_split_arrays()`"""
+    return [CHANNEL_NAMES[i] for i in CHANNEL_CONFIGS[channel_config]]
+
+
+def checkpoint_dir_for(model: str, channels: str, train_on: str, runs_dir: Path = RUNS_DIR) -> Path:
+    """Dossier DÉTERMINISTE (pas un timestamp) par combinaison (modèle, canaux,
+    train-on), permet de retrouver et sauter un entraînement déjà fait pour cette
+    exacte combinaison au prochain appel, même principe "reprenable" que
+    `scripts/preprocess.py::cache_all_records()`.
+    Un `--force` écrase l'ancien checkpoint plutôt que d'en garder plusieurs."""
+    return runs_dir / f"{model}__{channels}__{train_on}"
+
+
+def train_or_load_model(
+    model_name: str,
+    channels: str,
+    train_on: str,
+    device: str,
+    force: bool = False,
+    epochs_override: int | None = None,
+    runs_dir: Path = RUNS_DIR,
+):
+    """Construit et entraîne le modèle `model_name`, ou charge son checkpoint déjà
+    existant pour (model_name, channels, train_on) si `force=False`.
+
+    `epochs_override`: surcharge `n_epochs` (utile pour des runs courts de test,
+    voir --epochs dans main()), ignoré pour la famille "classical" (pas de notion
+    d'époque, car `.fit()` tourne une seule fois)
+
+    Retourne (modèle_ou_estimateur, family, in_channels)
+    """
+    config = load_model_config(model_name)
+    family = config["family"]
+    registry_name = config["registry_name"]
+    in_channels = len(CHANNEL_CONFIGS[channels])
+
+    ckpt_dir = checkpoint_dir_for(model_name, channels, train_on, runs_dir)
+    weights_path = ckpt_dir / ("model.pt" if family == "torch" else "model.pkl")
+
+    if weights_path.exists() and not force:
+        print(f"Checkpoint existant trouvé ({weights_path}) - entraînement sauté (--force pour réentraîner).")
+        if family == "torch":
+            model = REGISTRY[registry_name](in_channels)
+            model.load_state_dict(torch.load(weights_path, map_location=device))
+            model = model.to(device)
+            return model, family, in_channels
+        with open(weights_path, "rb") as f:
+            return pickle.load(f), family, in_channels
+
+    print(f"Pas de checkpoint pour {model_name}/{channels}/{train_on} - entraînement...")
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    if family == "torch":
+        model = REGISTRY[registry_name](in_channels)
+        train_dataset = get_split_dataset(train_on, "train", channels)
+        val_dataset = get_split_dataset(train_on, "val", channels)
+
+        params = config["params"]
+        n_epochs = epochs_override if epochs_override is not None else params["n_epochs"]
+
+        # Poids de classe calculés UNIQUEMENT sur train (voir models/attnsleep/losses.py
+        # et src/sleep_rem/data/normalization.py pour la même logique appliquée ailleurs
+        # dans le projet, jamais laisser val/test influencer, même indirectement,
+        # l'entraînement)
+        class_weights = compute_class_weights(train_dataset.labels, num_classes=2)
+        loss_fn = WeightedCrossEntropy(class_weights).to(device)
+
+        optimizer = torch.optim.Adam(
+            model.parameters(), lr=params["lr"], weight_decay=params.get("weight_decay", 0.0)
+        )
+        # MultiStepLR (pas StepLR): Une seule baisse de lr à l'époque indiquée, qui
+        # reste ensuite constante, voir scripts/02_train_attnsleep_poc.py pour la
+        # même justification.
+        # Clé optionnelle: Tous les modèles torch n'ont pas de palier de lr (exemple: cnn1d.yaml n'en a pas)
+        scheduler = None
+        if "lr_decay_after_epoch" in params:
+            decay_ratio = params["lr_after_decay"] / params["lr"]
+            scheduler = torch.optim.lr_scheduler.MultiStepLR(
+                optimizer, milestones=[params["lr_decay_after_epoch"]], gamma=decay_ratio
+            )
+
+        train_loader = DataLoader(train_dataset, batch_size=params["batch_size"], shuffle=True)
+        val_loader = DataLoader(val_dataset, batch_size=params["batch_size"], shuffle=False)
+
+        train_torch_model(
+            model=model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            loss_fn=loss_fn,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            n_epochs=n_epochs,
+            device=device,
+        )
+        torch.save(model.state_dict(), weights_path)
+
+    elif family == "classical":
+        # Imports locaux (pas en haut du fichier): Ces 2 modules sont encore des
+        # stubs TODO (Piste A, Rudy) au moment d'écrire ceci, un import en haut de
+        # fichier ferait planter TOUT run_experiment.py (même pour attnsleep/cnn1d)
+        # dès son chargement, pas seulement la branche "classical"
+        from sleep_rem.features.classical_features import build_feature_matrix
+        from sleep_rem.training.train_classical import fit_classical
+
+        model = REGISTRY[registry_name](in_channels)
+        train_arrays = get_split_arrays(train_on, "train", channels)
+        X_train = build_feature_matrix(train_arrays["signals"], channel_names_for(channels))
+        model = fit_classical(model, X_train, train_arrays["labels"])
+
+        with open(weights_path, "wb") as f:
+            pickle.dump(model, f)
+
+    else:
+        raise ValueError(
+            f"family inconnue dans configs/model/{model_name}.yaml : '{family}' (attendu : 'torch' ou 'classical')"
+        )
+
+    with open(ckpt_dir / "config.json", "w", encoding="utf-8") as f:
+        json.dump({"model": model_name, "channels": channels, "train_on": train_on, **config}, f, indent=2)
+
+    return model, family, in_channels
+
+
+def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -> dict:
+    """Évalue `estimator` (modèle torch déjà entraîné, ou estimateur scikit-learn
+    déjà `.fit()`) sur le split "test" de la composition `eval_on`, retourne le dict
+    complet de `evaluation/metrics.py::compute_metrics()`"""
+    if family == "torch":
+        dataset = get_split_dataset(eval_on, "test", channels)
+        loader = DataLoader(dataset, batch_size=128, shuffle=False)
+
+        estimator.eval()
+        all_preds, all_labels = [], []
+        with torch.no_grad():
+            for signals, labels in loader:
+                logits = estimator(signals.to(device))
+                all_preds.append(logits.argmax(dim=1).cpu())
+                all_labels.append(labels)
+        y_pred = torch.cat(all_preds).numpy()
+        y_true = torch.cat(all_labels).numpy()
+
+    elif family == "classical":
+        from sleep_rem.features.classical_features import build_feature_matrix
+
+        arrays = get_split_arrays(eval_on, "test", channels)
+        X_eval = build_feature_matrix(arrays["signals"], channel_names_for(channels))
+        y_true = arrays["labels"]
+        y_pred = estimator.predict(X_eval)
+
+    else:
+        raise ValueError(f"family inconnue : '{family}'")
+
+    return compute_metrics(y_true, y_pred)
+
+
+def append_to_comparison_table(row: dict, comparison_table_path: Path = COMPARISON_TABLE_PATH) -> None:
+    """Ajoute `row` à `results/comparison_table.csv`, une ligne par (model, channels,
+    train_on, eval_on).
+    Si une ligne existe déjà pour cette EXACTE combinaison (rerun du même `run_experiment.py`),
+    elle est REMPLACÉE plutôt que dupliquée, sinon le tableau accumulerait des lignes
+    obsolètes à chaque relance"""
+    comparison_table_path.parent.mkdir(parents=True, exist_ok=True)
+    key_columns = ["model", "channels", "train_on", "eval_on"]
+
+    new_row = pd.DataFrame([row])
+
+    if comparison_table_path.exists():
+        table = pd.read_csv(comparison_table_path)
+        same_combo = (table[key_columns] == pd.Series({k: row[k] for k in key_columns})).all(axis=1)
+        table = pd.concat([table[~same_combo], new_row], ignore_index=True)
+    else:
+        table = new_row
+
+    table.to_csv(comparison_table_path, index=False)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True, help="Nom de configs/model/*.yaml (sans extension)")
+    parser.add_argument("--channels", required=True, choices=list(CHANNEL_CONFIGS))
+    parser.add_argument(
+        "--train-on", required=True, dest="train_on", help="Nom de configs/data/*.yaml (sans extension)"
+    )
+    parser.add_argument(
+        "--eval-on",
+        required=True,
+        dest="eval_on",
+        help="Nom(s) de configs/data/*.yaml séparés par des virgules (ex. sc,st_placebo,st_temazepam)",
+    )
+    parser.add_argument("--device", default=None, choices=["cpu", "cuda"])
+    parser.add_argument(
+        "--force", action="store_true", help="Réentraîne même si un checkpoint existe déjà pour cette combinaison"
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="Surcharge n_epochs (pour tester vite) - ignoré pour les modèles classiques",
+    )
+    args = parser.parse_args()
+
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    eval_on_list = [name.strip() for name in args.eval_on.split(",")]
+
+    print(f"Device : {device}")
+    estimator, family, _ = train_or_load_model(
+        args.model, args.channels, args.train_on, device, force=args.force, epochs_override=args.epochs
+    )
+
+    ckpt_dir = checkpoint_dir_for(args.model, args.channels, args.train_on)
+
+    for eval_on in eval_on_list:
+        print(f"\nÉvaluation sur {eval_on}...")
+        metrics = evaluate(estimator, family, args.channels, eval_on, device)
+
+        with open(ckpt_dir / f"metrics_{eval_on}.json", "w", encoding="utf-8") as f:
+            json.dump(metrics, f, indent=2)
+
+        row = {
+            "model": args.model,
+            "channels": args.channels,
+            "train_on": args.train_on,
+            "eval_on": eval_on,
+            **{k: metrics[k] for k in COMPARISON_TABLE_COLUMNS if k in metrics},
+        }
+        append_to_comparison_table(row)
+
+        print(f"  macro_f1={metrics['macro_f1']:.3f}  rem_recall={metrics['rem_recall']:.3f}  kappa={metrics['kappa']:.3f}")
+
+    print(f"\nRésultats ajoutés à {COMPARISON_TABLE_PATH}")
+
+
 if __name__ == "__main__":
-    raise NotImplementedError("Jalon 3/4 — see TODOs above and doc/ARCHITECTURE.md")
+    main()

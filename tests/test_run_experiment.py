@@ -1,0 +1,242 @@
+"""Tests for scripts/run_experiment.py
+
+Comme pour test_preprocess.py: scripts/ n'est pas un package importable normalement,
+on ajoute son dossier au chemin de recherche pour appeler directement ses fonctions.
+
+Stratégie de test (voir aussi le docstring du module testé) :
+  - Fonctions pures (channel_names_for, checkpoint_dir_for, append_to_comparison_table) :
+    tests hors ligne simples
+  - Dispatch "torch" (train_or_load_model/evaluate): On substitue get_split_dataset()
+    par des données synthétiques minuscules (monkeypatch), pour tester le VRAI
+    AttnSleep + le VRAI train_torch_model de Mathieu sans dépendre du cache réel ni
+    du GPU, rapide, tourne sur n'importe quelle machine
+  - Dispatch "classical": Piste A (Rudy) n'est pas commencée au moment d'écrire ces
+    tests (features/classical_features.py et training/train_classical.py sont encore
+    des stubs TODO), on substitue des versions FACTICES minimales pour vérifier que
+    le reste de run_experiment.py (lecture de config, registre, checkpoint) fonctionne
+    correctement sans attendre que Rudy ait terminé
+  - Un seul test "gated" (dataset_root réel) pour prouver que le VRAI pipeline
+    composition.py -> registre -> train_torch_model -> metrics.py fonctionne de bout
+    en bout via CE script précisément (pas juste via scripts/02_train_attnsleep_poc.py)
+"""
+
+import pickle
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import run_experiment # noqa: E402
+
+from sleep_rem.config import CHANNEL_CONFIGS # noqa: E402
+from sleep_rem.data.composition import SleepEpochsDataset # noqa: E402
+from sleep_rem.models.registry import REGISTRY # noqa: E402
+
+
+def test_channel_names_for_matches_channel_configs() -> None:
+    assert run_experiment.channel_names_for("eog_only") == ["EOG horizontal"]
+    assert run_experiment.channel_names_for("eeg_only") == ["EEG Fpz-Cz", "EEG Pz-Oz"]
+    assert run_experiment.channel_names_for("eeg_eog") == ["EEG Fpz-Cz", "EEG Pz-Oz", "EOG horizontal"]
+
+
+def test_checkpoint_dir_for_is_deterministic(tmp_path: Path) -> None:
+    """2 appels avec les MÊMES arguments doivent donner le MÊME dossier (c'est ce
+    qui permet de retrouver un checkpoint déjà fait), et 2 combinaisons différentes
+    doivent donner 2 dossiers différents"""
+    dir_a = run_experiment.checkpoint_dir_for("attnsleep", "eeg_eog", "sc", runs_dir=tmp_path)
+    dir_b = run_experiment.checkpoint_dir_for("attnsleep", "eeg_eog", "sc", runs_dir=tmp_path)
+    dir_c = run_experiment.checkpoint_dir_for("attnsleep", "eog_only", "sc", runs_dir=tmp_path)
+
+    assert dir_a == dir_b
+    assert dir_a != dir_c
+
+
+def test_append_to_comparison_table_creates_file_with_header(tmp_path: Path) -> None:
+    table_path = tmp_path / "comparison_table.csv"
+    row = {
+        "model": "attnsleep", "channels": "eeg_eog", "train_on": "sc", "eval_on": "sc",
+        "macro_f1": 0.85, "rem_precision": 0.6, "rem_recall": 0.9, "rem_f1": 0.7, "kappa": 0.7, "accuracy": 0.9,
+    }
+
+    run_experiment.append_to_comparison_table(row, comparison_table_path=table_path)
+
+    table = pd.read_csv(table_path)
+    assert len(table) == 1
+    assert table.iloc[0]["model"] == "attnsleep"
+    assert list(table.columns) == run_experiment.COMPARISON_TABLE_COLUMNS
+
+
+def test_append_to_comparison_table_replaces_existing_combo(tmp_path: Path) -> None:
+    """Un 2e appel pour la MÊME combinaison (model, channels, train_on, eval_on) doit
+    REMPLACER la ligne existante, pas en ajouter une 2e, sinon le tableau
+    accumulerait des lignes obsolètes à chaque rerun du même run_experiment.py"""
+    table_path = tmp_path / "comparison_table.csv"
+    base_row = {
+        "model": "attnsleep", "channels": "eeg_eog", "train_on": "sc", "eval_on": "sc",
+        "macro_f1": 0.5, "rem_precision": 0.5, "rem_recall": 0.5, "rem_f1": 0.5, "kappa": 0.5, "accuracy": 0.5,
+    }
+    run_experiment.append_to_comparison_table(base_row, comparison_table_path=table_path)
+
+    updated_row = {**base_row, "macro_f1": 0.9}  # même combinaison, meilleur score (ex. après --force)
+    run_experiment.append_to_comparison_table(updated_row, comparison_table_path=table_path)
+
+    table = pd.read_csv(table_path)
+    assert len(table) == 1  # pas 2
+    assert table.iloc[0]["macro_f1"] == 0.9
+
+
+def test_train_or_load_model_skips_existing_checkpoint(tmp_path: Path) -> None:
+    """Si un checkpoint existe déjà pour (model, channels, train_on), train_or_load_model
+    doit le CHARGER plutôt que de relancer un entraînement (qui dépendrait du vrai
+    dataset), vérifié en comparant les poids chargés aux poids sauvegardés"""
+    runs_dir = tmp_path / "runs"
+    ckpt_dir = run_experiment.checkpoint_dir_for("attnsleep", "eog_only", "sc", runs_dir=runs_dir)
+    ckpt_dir.mkdir(parents=True)
+
+    fake_model = REGISTRY["attnsleep"](in_channels=1)
+    torch.save(fake_model.state_dict(), ckpt_dir / "model.pt")
+
+    loaded_model, family, in_channels = run_experiment.train_or_load_model(
+        "attnsleep", "eog_only", "sc", device="cpu", force=False, epochs_override=None, runs_dir=runs_dir
+    )
+
+    assert family == "torch"
+    assert in_channels == 1
+    for (_, p_a), (_, p_b) in zip(fake_model.named_parameters(), loaded_model.named_parameters()):
+        assert torch.equal(p_a, p_b)
+
+
+def _fake_sleep_epochs_dataset(n_epochs: int, in_channels: int, seed: int) -> SleepEpochsDataset:
+    """Dataset synthétique minuscule, juste assez réaliste (bonne forme, labels 0/1
+    équilibrés) pour que l'entraînement tourne sans planter, pas destiné à produire
+    de bonnes métriques, juste à vérifier le branchement"""
+    rng = np.random.default_rng(seed)
+    signals = rng.normal(size=(n_epochs, in_channels, 3000)).astype(np.float32)
+    labels = np.array(([0, 1] * (n_epochs // 2 + 1))[:n_epochs], dtype=np.int64)
+    return SleepEpochsDataset(signals, labels)
+
+
+def test_train_or_load_model_torch_family_trains_and_checkpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Teste le chemin d'entraînement complet de la famille "torch" avec des données
+    synthétiques (pas besoin du vrai dataset/GPU), utilise le VRAI AttnSleep et le
+    VRAI train_torch_model (Mathieu), seul get_split_dataset() est substitué"""
+    monkeypatch.setattr(
+        run_experiment,
+        "get_split_dataset",
+        lambda data_config_name, split, channel_config: _fake_sleep_epochs_dataset(
+            n_epochs=20 if split == "train" else 10, in_channels=len(CHANNEL_CONFIGS[channel_config]), seed=1
+        ),
+    )
+    runs_dir = tmp_path / "runs"
+
+    model, family, in_channels = run_experiment.train_or_load_model(
+        "attnsleep", "eog_only", "sc", device="cpu", force=False, epochs_override=1, runs_dir=runs_dir
+    )
+
+    assert family == "torch"
+    assert in_channels == 1
+    ckpt_dir = run_experiment.checkpoint_dir_for("attnsleep", "eog_only", "sc", runs_dir=runs_dir)
+    assert (ckpt_dir / "model.pt").exists()
+    assert (ckpt_dir / "config.json").exists()
+
+
+def test_evaluate_torch_family_returns_full_metrics_dict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        run_experiment, "get_split_dataset", lambda *a, **kw: _fake_sleep_epochs_dataset(16, 1, seed=7)
+    )
+    model = REGISTRY["attnsleep"](in_channels=1)
+
+    metrics = run_experiment.evaluate(model, "torch", "eog_only", "sc", device="cpu")
+
+    assert set(metrics) >= {
+        "macro_f1", "rem_precision", "rem_recall", "rem_f1", "kappa", "accuracy", "confusion_matrix"
+    }
+
+
+class _FakeClassicalEstimator:
+    """Au niveau module (pas imbriquée dans un test): Un objet pickle-able doit être
+    importable par son nom qualifié complet, une classe définie à l'intérieur d'une
+    fonction ne l'est pas, exactement comme un vrai estimateur scikit-learn (celui
+    que Rudy écrira) serait défini au niveau module de classical.py, pas imbriqué"""
+
+    def fit(self, X, y):
+        self.fitted_on_n_samples = len(y)
+        return self
+
+
+def test_train_or_load_model_classical_family_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Teste la logique de dispatch "classical" AVANT que features/classical_features.py
+    et training/train_classical.py soient réellement implémentés (Piste A, Rudy, pas
+    commencée), en substituant des versions FACTICES minimales de ces 2 dépendances,
+    pour s'assurer que le reste (lecture de config, registre, sauvegarde du
+    checkpoint) fonctionne correctement sans attendre que son travail soit fini"""
+
+    def fake_build_feature_matrix(signals, channel_names):
+        return signals.mean(axis=(1, 2)).reshape(-1, 1) # matrice 2D factice minimale
+
+    def fake_fit_classical(model, X, y):
+        return model.fit(X, y)
+
+    monkeypatch.setitem(REGISTRY, "fake_classical", lambda in_channels: _FakeClassicalEstimator())
+    monkeypatch.setattr(
+        run_experiment,
+        "get_split_arrays",
+        lambda data_config_name, split, channel_config: {
+            "signals": np.zeros((8, len(CHANNEL_CONFIGS[channel_config]), 3000), dtype=np.float32),
+            "labels": np.array([0, 1, 0, 1, 0, 1, 0, 1]),
+        },
+    )
+    monkeypatch.setattr("sleep_rem.features.classical_features.build_feature_matrix", fake_build_feature_matrix, raising=False)
+    monkeypatch.setattr("sleep_rem.training.train_classical.fit_classical", fake_fit_classical, raising=False)
+    monkeypatch.setattr(
+        run_experiment,
+        "load_model_config",
+        lambda name: {"family": "classical", "registry_name": "fake_classical", "params": {}},
+    )
+
+    runs_dir = tmp_path / "runs"
+    model, family, in_channels = run_experiment.train_or_load_model(
+        "fake_classical_model", "eeg_only", "sc", device="cpu", force=False, epochs_override=None, runs_dir=runs_dir
+    )
+
+    assert family == "classical"
+    assert isinstance(model, _FakeClassicalEstimator)
+    assert model.fitted_on_n_samples == 8
+
+    ckpt_dir = run_experiment.checkpoint_dir_for("fake_classical_model", "eeg_only", "sc", runs_dir=runs_dir)
+    assert (ckpt_dir / "model.pkl").exists()
+    with open(ckpt_dir / "model.pkl", "rb") as f:
+        reloaded = pickle.load(f)
+    assert isinstance(reloaded, _FakeClassicalEstimator)
+
+
+def test_run_experiment_real_attnsleep_end_to_end(dataset_root: Path, tmp_path: Path) -> None:
+    """Preuve d'intégration sur la VRAI cache (gated, skip si le dataset n'est pas
+    prétraité sur cette machine): composition.py -> registre -> train_torch_model
+    -> metrics.py fonctionnent ensemble via CE script, pas juste via
+    scripts/02_train_attnsleep_poc.py. epochs_override=1 pour rester rapide"""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    runs_dir = tmp_path / "runs"
+
+    model, family, in_channels = run_experiment.train_or_load_model(
+        "attnsleep", "eog_only", "sc", device=device, force=True, epochs_override=1, runs_dir=runs_dir
+    )
+    assert family == "torch"
+    assert in_channels == 1
+
+    metrics = run_experiment.evaluate(model, family, "eog_only", "sc", device=device)
+    assert metrics["macro_f1"] > 0.0
+
+    table_path = tmp_path / "comparison_table.csv"
+    row = {
+        "model": "attnsleep", "channels": "eog_only", "train_on": "sc", "eval_on": "sc",
+        **{k: metrics[k] for k in run_experiment.COMPARISON_TABLE_COLUMNS if k in metrics},
+    }
+    run_experiment.append_to_comparison_table(row, comparison_table_path=table_path)
+    assert table_path.exists()
