@@ -1,13 +1,15 @@
 """CNN1D diagnostic training on Sleep-EDF SC recordings.
 
-By default, trains on one SC recording and validates on one SC recording.
-Use --full to train and validate on the complete SC splits.
+By default, trains on one SC training recording and validates on one
+SC validation recording. Use --full to load all SC train/val recordings.
 
-Trains with the shared PyTorch training loop and selects the best model
-using SC-val macro-F1.
+Uses the shared PyTorch training loop and selects the best model
+based on SC-val macro-F1.
 
-The selected model is kept in memory only.
-No checkpoints or official results are written.
+The best model is kept in memory by default. Use --save-best to save
+a diagnostic checkpoint under results/dev_runs/.
+
+No official experiment results are written.
 
 Examples:
     python scripts/03_train_cnn1d_poc.py --epochs 2
@@ -38,6 +40,7 @@ from sleep_rem.training.train import train_torch_model
 
 import argparse
 from time import perf_counter
+from datetime import datetime
 
 
 CHANNELS = "eeg_eog"
@@ -98,6 +101,12 @@ def main():
         type=int,
         default=N_EPOCHS,
         help="Number of training epochs (default: 2).",
+    )
+
+    parser.add_argument(
+        "--save-best",
+        action="store_true",
+        help="Save the best validation checkpoint under results/dev_runs/.",
     )
 
     args = parser.parse_args()
@@ -285,6 +294,55 @@ def main():
     metrics = compute_metrics(y_true, y_pred)
     floor = majority_class_floor(y_true)
 
+    # Optionally save the best model and its experiment metadata.
+    if args.save_best:
+        checkpoint_dir = repo_root / "results" / "dev_runs"
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+        # Use a timestamp to preserve previous diagnostic checkpoints.
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        scope = "full" if args.full else "single"
+
+        checkpoint_path = checkpoint_dir / (
+            f"cnn1d_{CHANNELS}_{scope}_e{args.epochs}_{timestamp}.pt"
+        )
+
+        if checkpoint_path.exists():
+            raise FileExistsError(
+                f"Checkpoint already exists: {checkpoint_path}"
+            )
+
+        # Store CPU weights and simple metadata in one checkpoint file.
+        checkpoint = {
+            "model_state_dict": best_state,
+            "registry_name": config["registry_name"],
+            "channels": CHANNELS,
+            "dataset": "sc",
+            "scope": scope,
+            "seed": 42,
+            "batch_size": BATCH_SIZE,
+            "learning_rate": float(config["params"]["lr"]),
+            "epochs_requested": int(args.epochs),
+            "best_epoch": int(best_epoch),
+            "best_val_macro_f1": float(best_macro_f1),
+            "validation_metrics": {
+                key: float(metrics[key])
+                for key in (
+                    "macro_f1",
+                    "rem_precision",
+                    "rem_recall",
+                    "kappa",
+                    "accuracy",
+                )
+            },
+            "train_record_ids": train_records["record_id"].tolist(),
+            "val_record_ids": val_records["record_id"].tolist(),
+        }
+
+        torch.save(checkpoint, checkpoint_path)
+
+        print(f"\nDiagnostic checkpoint saved: {checkpoint_path}")
+
     print("\n=== CNN1D validation metrics ===")
 
     for key in (
@@ -300,7 +358,11 @@ def main():
     print(f"macro_f1: {floor['macro_f1']:.3f}")
 
     print("\nDiagnostic run completed.")
-    print("No checkpoints or official results were saved.")
+
+    if args.save_best:
+        print("Diagnostic checkpoint saved. No official results were saved.")
+    else:
+        print("No checkpoints or official results were saved.")
 
 
 if __name__ == "__main__":
