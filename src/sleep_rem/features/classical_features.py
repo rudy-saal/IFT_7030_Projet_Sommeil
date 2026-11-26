@@ -56,7 +56,7 @@ def hjorth_params(signal_1d):
 
     return activity, mobility, complexity
 
-def extract_features(epoch, channel_config):
+def extract_features(signal, channel_config):
     """Extract classical features from a single epoch (1D per channel).
 
     Args:
@@ -79,7 +79,7 @@ def extract_features(epoch, channel_config):
         raise ValueError(f"Unknown channel config: {channel_config}")
 
     for ch_idx in channels_to_use:
-        signal_1d = epoch[ch_idx]
+        signal_1d = signal[ch_idx]
 
         # Compute Welch band powers
         band_powers = welch_band_powers(signal_1d)
@@ -90,3 +90,22 @@ def extract_features(epoch, channel_config):
         features.extend([activity, mobility, complexity])
 
     return np.array(features)
+
+
+
+def build_feature_matrix(signals, channel_names):
+    """Build feature matrix for a batch of signals.
+
+    Args:
+        signals: np.ndarray of shape (batch_size, n_channels, n_samples)
+        channel_names: list of str, names of channels in the order they appear in signals 
+    
+    Returns:
+        signal features: np.ndarray of shape (batch_size, n_features) containing extracted features
+        """
+    feature_list = []
+    for signal in signals:
+        epoch_features = extract_features(signal, channel_names)
+        feature_list.append(epoch_features)
+
+    return np.array(feature_list)

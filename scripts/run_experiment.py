@@ -191,7 +191,7 @@ def train_or_load_model(
 
         model = REGISTRY[registry_name](in_channels)
         train_arrays = get_split_arrays(train_on, "train", channels)
-        X_train = build_feature_matrix(train_arrays["signals"], channel_names_for(channels))
+        X_train = build_feature_matrix(train_arrays["signals"], channels)
         model = fit_classical(model, X_train, train_arrays["labels"])
 
         with open(weights_path, "wb") as f:
@@ -230,7 +230,7 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
         from sleep_rem.features.classical_features import build_feature_matrix
 
         arrays = get_split_arrays(eval_on, "test", channels)
-        X_eval = build_feature_matrix(arrays["signals"], channel_names_for(channels))
+        X_eval = build_feature_matrix(arrays["signals"], channels)
         y_true = arrays["labels"]
         y_pred = estimator.predict(X_eval)
 
