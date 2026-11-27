@@ -84,3 +84,36 @@ def test_normalize_signals_selects_correct_channel_indices() -> None:
     normalized = normalize_signals(signals, stats, channel_indices=[2])
 
     assert np.allclose(normalized, 0.0)  # (300 - 300) / 1 = 0
+
+
+def test_normalize_signals_preserves_float32_in_place() -> None:
+    """Verify float32 preservation and in-place normalization."""
+    signals = np.array(
+        [
+            [[1.0, 3.0]],
+            [[5.0, 7.0]],
+        ],
+        dtype=np.float32,
+    )
+
+    stats = {
+        "mean": [4.0],
+        "std": [2.0],
+    }
+
+    normalized = normalize_signals(signals, stats, channel_indices=[0])
+
+    expected = np.array(
+        [
+            [[-1.5, -0.5]],
+            [[0.5, 1.5]],
+        ],
+        dtype=np.float32,
+    )
+
+    # The output must keep the original dtype and reuse its memory.
+    assert normalized.dtype == np.float32
+    assert normalized is signals
+
+    # Numerical results must remain correct.
+    np.testing.assert_allclose(normalized, expected)
