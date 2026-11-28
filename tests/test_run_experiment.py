@@ -543,6 +543,45 @@ def test_runner_selects_best_from_val_and_saves_weights(
     with torch.no_grad():
         model.weight.fill_(0.0)
 
+    # Verify that the model is moved before optimizer construction.
+    move_events = []
+
+    original_to = model.to
+
+    def tracked_to(*args, **kwargs):
+        move_events.append("model.to")
+        return original_to(*args, **kwargs)
+
+    monkeypatch.setattr(model, "to", tracked_to)
+
+    original_adam = torch.optim.Adam
+
+    def checked_adam(parameters, *args, **kwargs):
+        assert move_events, (
+            "The model must be moved to its device before "
+            "constructing the optimizer."
+        )
+
+        optimizer = original_adam(parameters, *args, **kwargs)
+
+        # The optimizer must reference the model's current parameters.
+        model_params = list(model.parameters())
+        optimizer_params = [
+            param
+            for group in optimizer.param_groups
+            for param in group["params"]
+        ]
+
+        assert len(optimizer_params) == len(model_params)
+        assert all(
+            any(param is model_param for model_param in model_params)
+            for param in optimizer_params
+        )
+
+        return optimizer
+
+    monkeypatch.setattr(torch.optim, "Adam", checked_adam)
+
     monkeypatch.setitem(
         REGISTRY,
         "fake_torch",

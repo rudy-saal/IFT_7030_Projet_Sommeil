@@ -212,7 +212,7 @@ def train_or_load_model(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     if family == "torch":
-        model = REGISTRY[registry_name](in_channels)
+        model = REGISTRY[registry_name](in_channels).to(device)
         train_dataset = get_split_dataset(train_on, "train", channels)
         val_dataset = get_split_dataset(train_on, "val", channels)
 
