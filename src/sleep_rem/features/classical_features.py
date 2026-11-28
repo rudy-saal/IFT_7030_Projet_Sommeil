@@ -69,16 +69,17 @@ def extract_features(signal, channel_config):
     """
     features = []
 
-    if channel_config == "eog_only":
-        channels_to_use = [0]  # EOG channel
-    elif channel_config == "eeg_only":
-        channels_to_use = [1, 2]  # EEG channels
-    elif channel_config == "eeg_eog":
-        channels_to_use = [0, 1, 2]  # EOG + EEG channels
-    else:
-        raise ValueError(f"Unknown channel config: {channel_config}")
+    # if channel_config == "eog_only":
+    #     channels_to_use = [0]  # EOG channel
+    # elif channel_config == "eeg_only":
+    #     channels_to_use = [1, 2]  # EEG channels
+    # elif channel_config == "eeg_eog":
+    #     channels_to_use = [0, 1, 2]  # EOG + EEG channels
+    # else:
+    #     raise ValueError(f"Unknown channel config: {channel_config}")
 
-    for ch_idx in channels_to_use:
+
+    for ch_idx in range(len(signal)):
         signal_1d = signal[ch_idx]
 
         # Compute Welch band powers
