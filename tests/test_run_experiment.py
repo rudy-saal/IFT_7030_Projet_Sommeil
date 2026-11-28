@@ -20,6 +20,7 @@ Stratégie de test (voir aussi le docstring du module testé) :
     en bout via CE script précisément (pas juste via scripts/02_train_attnsleep_poc.py)
 """
 
+import json
 import pickle
 import sys
 from pathlib import Path
@@ -100,6 +101,20 @@ def test_train_or_load_model_skips_existing_checkpoint(tmp_path: Path) -> None:
     fake_model = REGISTRY["attnsleep"](in_channels=1)
     torch.save(fake_model.state_dict(), ckpt_dir / "model.pt")
 
+    config = run_experiment.load_model_config("attnsleep")
+
+    effective_config = run_experiment.make_effective_checkpoint_config(
+        model_name="attnsleep",
+        channels="eog_only",
+        train_on="sc",
+        config=config,
+    )
+
+    (ckpt_dir / "config.json").write_text(
+        json.dumps(effective_config),
+        encoding="utf-8",
+    )
+
     loaded_model, family, in_channels = run_experiment.train_or_load_model(
         "attnsleep", "eog_only", "sc", device="cpu", force=False, epochs_override=None, runs_dir=runs_dir
     )
@@ -142,6 +157,11 @@ def test_train_or_load_model_torch_family_trains_and_checkpoints(tmp_path: Path,
     ckpt_dir = run_experiment.checkpoint_dir_for("attnsleep", "eog_only", "sc", runs_dir=runs_dir)
     assert (ckpt_dir / "model.pt").exists()
     assert (ckpt_dir / "config.json").exists()
+
+    with open(ckpt_dir / "config.json", encoding="utf-8") as f:
+        saved_config = json.load(f)
+
+    assert saved_config["params"]["n_epochs"] == 1
 
 
 def test_evaluate_torch_family_returns_full_metrics_dict(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,6 +235,39 @@ def test_train_or_load_model_classical_family_dispatch(
         reloaded = pickle.load(f)
     assert isinstance(reloaded, _FakeClassicalEstimator)
 
+    # Simulate an incompatible checkpoint configuration.
+    (ckpt_dir / "config.json").write_text(
+        '{"incompatible": true}',
+        encoding="utf-8",
+    )
+
+    # --force must bypass the compatibility check and retrain.
+    retrained_model, retrained_family, _ = run_experiment.train_or_load_model(
+        "fake_classical_model",
+        "eeg_only",
+        "sc",
+        device="cpu",
+        force=True,
+        runs_dir=runs_dir,
+    )
+
+    assert retrained_family == "classical"
+    assert isinstance(retrained_model, _FakeClassicalEstimator)
+    assert retrained_model.fitted_on_n_samples == 8
+
+    # The new checkpoint must contain the correct configuration.
+    with open(ckpt_dir / "config.json", encoding="utf-8") as f:
+        saved_config = json.load(f)
+
+    expected_config = run_experiment.make_effective_checkpoint_config(
+        model_name="fake_classical_model",
+        channels="eeg_only",
+        train_on="sc",
+        config=run_experiment.load_model_config("fake_classical_model"),
+    )
+
+    assert saved_config == expected_config
+
 
 def test_run_experiment_real_attnsleep_end_to_end(dataset_root: Path, tmp_path: Path) -> None:
     """Preuve d'intégration sur la VRAI cache (gated, skip si le dataset n'est pas
@@ -240,3 +293,95 @@ def test_run_experiment_real_attnsleep_end_to_end(dataset_root: Path, tmp_path: 
     }
     run_experiment.append_to_comparison_table(row, comparison_table_path=table_path)
     assert table_path.exists()
+
+
+def test_effective_checkpoint_config_applies_epochs_override() -> None:
+    """CLI epoch overrides must be saved without modifying the YAML config."""
+    config = {
+        "family": "torch",
+        "registry_name": "attnsleep",
+        "params": {
+            "lr": 1.0e-3,
+            "batch_size": 128,
+            "n_epochs": 50,
+        },
+    }
+
+    effective = run_experiment.make_effective_checkpoint_config(
+        model_name="attnsleep",
+        channels="eeg_eog",
+        train_on="sc",
+        config=config,
+        epochs_override=2,
+    )
+
+    assert effective["model"] == "attnsleep"
+    assert effective["channels"] == "eeg_eog"
+    assert effective["train_on"] == "sc"
+    assert effective["params"]["n_epochs"] == 2
+
+    # The original configuration must remain unchanged.
+    assert config["params"]["n_epochs"] == 50
+
+
+def test_train_or_load_model_rejects_changed_epochs(tmp_path: Path) -> None:
+    """A changed epoch override must invalidate an existing checkpoint."""
+    runs_dir = tmp_path / "runs"
+
+    ckpt_dir = run_experiment.checkpoint_dir_for(
+        "attnsleep", "eog_only", "sc", runs_dir=runs_dir
+    )
+    ckpt_dir.mkdir(parents=True)
+
+    # The checkpoint was trained with one epoch.
+    config = run_experiment.load_model_config("attnsleep")
+
+    saved_config = run_experiment.make_effective_checkpoint_config(
+        model_name="attnsleep",
+        channels="eog_only",
+        train_on="sc",
+        config=config,
+        epochs_override=1,
+    )
+
+    (ckpt_dir / "config.json").write_text(
+        json.dumps(saved_config),
+        encoding="utf-8",
+    )
+
+    # Only existence matters: rejection must happen before loading weights.
+    (ckpt_dir / "model.pt").touch()
+
+    # Requesting two epochs must be rejected.
+    with pytest.raises(RuntimeError, match="--force"):
+        run_experiment.train_or_load_model(
+            "attnsleep",
+            "eog_only",
+            "sc",
+            device="cpu",
+            epochs_override=2,
+            runs_dir=runs_dir,
+        )
+
+
+def test_train_or_load_model_rejects_missing_checkpoint_config(
+    tmp_path: Path,
+) -> None:
+    """Existing weights without config.json must require --force."""
+    runs_dir = tmp_path / "runs"
+
+    ckpt_dir = run_experiment.checkpoint_dir_for(
+        "attnsleep", "eog_only", "sc", runs_dir=runs_dir
+    )
+    ckpt_dir.mkdir(parents=True)
+
+    (ckpt_dir / "model.pt").touch()
+
+    with pytest.raises(RuntimeError, match="--force"):
+        run_experiment.train_or_load_model(
+            "attnsleep",
+            "eog_only",
+            "sc",
+            device="cpu",
+            runs_dir=runs_dir,
+        )

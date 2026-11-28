@@ -26,11 +26,12 @@ branche plantera avec un ImportError explicite tant qu'ils ne sont pas implémen
 c'est attendu
 """
 
-import argparse
 import json
 import pickle
 import sys
+from copy import deepcopy
 from pathlib import Path
+import argparse
 
 import pandas as pd
 import torch
@@ -81,6 +82,62 @@ def load_model_config(name: str) -> dict:
         return yaml.safe_load(f)
 
 
+def make_effective_checkpoint_config(
+    model_name: str,
+    channels: str,
+    train_on: str,
+    config: dict,
+    epochs_override: int | None = None,
+) -> dict:
+    """Build the effective training configuration for checkpoint validation.
+
+    Include command-line overrides without modifying the original YAML config.
+    """
+    effective_config = deepcopy(config)
+
+    if effective_config["family"] == "torch" and epochs_override is not None:
+        effective_config["params"]["n_epochs"] = epochs_override
+
+    return {
+        "model": model_name,
+        "channels": channels,
+        "train_on": train_on,
+        **effective_config,
+    }
+
+
+def validate_checkpoint_config(
+    config_path: Path,
+    expected_config: dict,
+) -> None:
+    """Reject missing or incompatible checkpoint metadata.
+
+    Existing checkpoints must match the effective training configuration.
+    Use --force to explicitly authorize retraining.
+    """
+    if not config_path.is_file():
+        raise RuntimeError(
+            f"Checkpoint configuration missing: {config_path}. "
+            "Use --force to retrain."
+        )
+
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            saved_config = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Cannot read checkpoint configuration: {config_path}. "
+            "Use --force to retrain."
+        ) from exc
+
+    if saved_config != expected_config:
+        raise RuntimeError(
+            f"Checkpoint configuration mismatch: {config_path}. "
+            "The saved training configuration differs from the requested one. "
+            "Use --force to retrain."
+        )
+
+
 def channel_names_for(channel_config: str) -> list[str]:
     """Convertit une clé de `CHANNEL_CONFIGS` (exemple: "eeg_only") en la liste de noms de
     canaux correspondante (ex. ["EEG Fpz-Cz", "EEG Pz-Oz"]), c'est l'interface
@@ -121,10 +178,22 @@ def train_or_load_model(
     registry_name = config["registry_name"]
     in_channels = len(CHANNEL_CONFIGS[channels])
 
+    effective_config = make_effective_checkpoint_config(
+        model_name=model_name,
+        channels=channels,
+        train_on=train_on,
+        config=config,
+        epochs_override=epochs_override,
+    )
+
     ckpt_dir = checkpoint_dir_for(model_name, channels, train_on, runs_dir)
     weights_path = ckpt_dir / ("model.pt" if family == "torch" else "model.pkl")
 
     if weights_path.exists() and not force:
+        validate_checkpoint_config(
+            ckpt_dir / "config.json",
+            effective_config,
+        )
         print(f"Checkpoint existant trouvé ({weights_path}) - entraînement sauté (--force pour réentraîner).")
         if family == "torch":
             model = REGISTRY[registry_name](in_channels)
@@ -203,7 +272,7 @@ def train_or_load_model(
         )
 
     with open(ckpt_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump({"model": model_name, "channels": channels, "train_on": train_on, **config}, f, indent=2)
+        json.dump(effective_config, f, indent=2)
 
     return model, family, in_channels
 
