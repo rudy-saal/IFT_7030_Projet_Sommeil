@@ -98,12 +98,17 @@ def make_effective_checkpoint_config(
     if effective_config["family"] == "torch" and epochs_override is not None:
         effective_config["params"]["n_epochs"] = epochs_override
 
-    return {
+    checkpoint_config = {
         "model": model_name,
         "channels": channels,
         "train_on": train_on,
         **effective_config,
     }
+
+    if effective_config["family"] == "torch":
+        checkpoint_config["checkpoint_selection"] = "best_val_macro_f1"
+
+    return checkpoint_config
 
 
 def validate_checkpoint_config(
@@ -238,7 +243,7 @@ def train_or_load_model(
         train_loader = DataLoader(train_dataset, batch_size=params["batch_size"], shuffle=True)
         val_loader = DataLoader(val_dataset, batch_size=params["batch_size"], shuffle=False)
 
-        train_torch_model(
+        selection_info = train_torch_select_best(
             model=model,
             train_loader=train_loader,
             val_loader=val_loader,
@@ -248,7 +253,18 @@ def train_or_load_model(
             n_epochs=n_epochs,
             device=device,
         )
+
+        # The model now contains the weights from the best validation epoch.
         torch.save(model.state_dict(), weights_path)
+
+        selection_metadata = {
+            "selection_split": "val",
+            "selection_metric": "macro_f1",
+            **selection_info,
+        }
+
+        with open(ckpt_dir / "selection.json", "w", encoding="utf-8") as f:
+            json.dump(selection_metadata, f, indent=2)
 
     elif family == "classical":
         # Imports locaux (pas en haut du fichier): Ces 2 modules sont encore des
@@ -277,6 +293,104 @@ def train_or_load_model(
     return model, family, in_channels
 
 
+def predict_torch_on_loader(model, loader, device: str):
+    """Return true labels and predicted classes from a PyTorch DataLoader.
+
+    The caller decides which dataset split the loader represents.
+    """
+    model.eval()
+
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for signals, labels in loader:
+            logits = model(signals.to(device))
+
+            all_preds.append(logits.argmax(dim=1).cpu())
+            all_labels.append(labels.cpu())
+
+    if not all_labels:
+        raise ValueError("Prediction DataLoader is empty.")
+
+    y_true = torch.cat(all_labels).numpy()
+    y_pred = torch.cat(all_preds).numpy()
+
+    return y_true, y_pred
+
+
+def train_torch_select_best(
+    model,
+    train_loader,
+    val_loader,
+    loss_fn,
+    optimizer,
+    scheduler,
+    n_epochs: int,
+    device: str,
+) -> dict:
+    """Train one epoch at a time and restore the best validation model.
+
+    Selection uses macro-F1 on the validation loader only.
+    """
+    if n_epochs < 1:
+        raise ValueError("n_epochs must be at least 1.")
+
+    best_val_macro_f1 = float("-inf")
+    best_epoch = None
+    best_state = None
+
+    for epoch in range(1, n_epochs + 1):
+        print(f"\n=== Training epoch {epoch}/{n_epochs} ===")
+
+        train_torch_model(
+            model=model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            loss_fn=loss_fn,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            n_epochs=1,
+            device=device,
+        )
+
+        y_true, y_pred = predict_torch_on_loader(
+            model,
+            val_loader,
+            device,
+        )
+
+        metrics = compute_metrics(y_true, y_pred)
+        val_macro_f1 = metrics["macro_f1"]
+
+        print(f"Validation macro-F1: {val_macro_f1:.4f}")
+
+        if val_macro_f1 > best_val_macro_f1:
+            best_val_macro_f1 = val_macro_f1
+            best_epoch = epoch
+
+            # Make an independent CPU copy, including model buffers.
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+
+            print(f"New best model at epoch {epoch}!")
+
+    # Restore the selected model rather than keeping the final epoch.
+    model.load_state_dict(best_state)
+
+    print(
+        f"\nBest epoch: {best_epoch}/{n_epochs} | "
+        f"Best validation macro-F1: {best_val_macro_f1:.4f}"
+    )
+
+    return {
+        "best_epoch": best_epoch,
+        "best_val_macro_f1": best_val_macro_f1,
+    }
+
+
 def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -> dict:
     """Évalue `estimator` (modèle torch déjà entraîné, ou estimateur scikit-learn
     déjà `.fit()`) sur le split "test" de la composition `eval_on`, retourne le dict
@@ -285,15 +399,11 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
         dataset = get_split_dataset(eval_on, "test", channels)
         loader = DataLoader(dataset, batch_size=128, shuffle=False)
 
-        estimator.eval()
-        all_preds, all_labels = [], []
-        with torch.no_grad():
-            for signals, labels in loader:
-                logits = estimator(signals.to(device))
-                all_preds.append(logits.argmax(dim=1).cpu())
-                all_labels.append(labels)
-        y_pred = torch.cat(all_preds).numpy()
-        y_true = torch.cat(all_labels).numpy()
+        y_true, y_pred = predict_torch_on_loader(
+            estimator,
+            loader,
+            device,
+        )
 
     elif family == "classical":
         from sleep_rem.features.classical_features import build_feature_matrix

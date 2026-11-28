@@ -163,6 +163,19 @@ def test_train_or_load_model_torch_family_trains_and_checkpoints(tmp_path: Path,
 
     assert saved_config["params"]["n_epochs"] == 1
 
+    assert saved_config["checkpoint_selection"] == "best_val_macro_f1"
+
+    selection_path = ckpt_dir / "selection.json"
+    assert selection_path.exists()
+
+    with open(selection_path, encoding="utf-8") as f:
+        selection = json.load(f)
+
+    assert selection["selection_split"] == "val"
+    assert selection["selection_metric"] == "macro_f1"
+    assert selection["best_epoch"] == 1
+    assert 0.0 <= selection["best_val_macro_f1"] <= 1.0
+
 
 def test_evaluate_torch_family_returns_full_metrics_dict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
@@ -266,6 +279,9 @@ def test_train_or_load_model_classical_family_dispatch(
         config=run_experiment.load_model_config("fake_classical_model"),
     )
 
+    assert "checkpoint_selection" not in expected_config
+    assert not (ckpt_dir / "selection.json").exists()
+
     assert saved_config == expected_config
 
 
@@ -319,6 +335,7 @@ def test_effective_checkpoint_config_applies_epochs_override() -> None:
     assert effective["channels"] == "eeg_eog"
     assert effective["train_on"] == "sc"
     assert effective["params"]["n_epochs"] == 2
+    assert effective["checkpoint_selection"] == "best_val_macro_f1"
 
     # The original configuration must remain unchanged.
     assert config["params"]["n_epochs"] == 50
@@ -385,3 +402,247 @@ def test_train_or_load_model_rejects_missing_checkpoint_config(
             device="cpu",
             runs_dir=runs_dir,
         )
+
+
+def test_predict_torch_on_loader_returns_correct_predictions() -> None:
+    """Verify predictions across batches without accessing real data."""
+
+    class SignModel(torch.nn.Module):
+        def forward(self, x):
+            values = x[:, 0, 0]
+            return torch.stack([-values, values], dim=1)
+
+    signals = torch.tensor([
+        [[2.0]],
+        [[-1.0]],
+        [[3.0]],
+    ])
+
+    labels = torch.tensor([1, 0, 1])
+
+    dataset = torch.utils.data.TensorDataset(signals, labels)
+
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=2,
+        shuffle=False,
+    )
+
+    model = SignModel()
+
+    y_true, y_pred = run_experiment.predict_torch_on_loader(
+        model,
+        loader,
+        device="cpu",
+    )
+
+    np.testing.assert_array_equal(y_true, [1, 0, 1])
+    np.testing.assert_array_equal(y_pred, [1, 0, 1])
+
+    assert not model.training
+
+
+def test_train_torch_select_best_restores_best_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The best validation model must be restored after training."""
+
+    model = torch.nn.Linear(1, 1, bias=False)
+
+    with torch.no_grad():
+        model.weight.fill_(0.0)
+
+    train_loader = object()
+    val_loader = object()
+    loss_fn = object()
+    optimizer = object()
+    scheduler = object()
+
+    training_calls = []
+
+    def fake_train(**kwargs):
+        assert kwargs["model"] is model
+        assert kwargs["optimizer"] is optimizer
+        assert kwargs["scheduler"] is scheduler
+        assert kwargs["n_epochs"] == 1
+
+        training_calls.append(kwargs)
+
+        # Simulate the model changing at every epoch.
+        with torch.no_grad():
+            model.weight.add_(1.0)
+
+    def fake_predict(model_arg, loader_arg, device):
+        assert model_arg is model
+        assert loader_arg is val_loader
+
+        epoch = int(model.weight.item())
+
+        return np.array([1]), np.array([epoch])
+
+    def fake_metrics(y_true, y_pred):
+        scores = {
+            1: 0.4,
+            2: 0.9,
+            3: 0.3,
+        }
+
+        return {"macro_f1": scores[int(y_pred[0])]}
+
+    monkeypatch.setattr(run_experiment, "train_torch_model", fake_train)
+    monkeypatch.setattr(run_experiment, "predict_torch_on_loader", fake_predict)
+    monkeypatch.setattr(run_experiment, "compute_metrics", fake_metrics)
+
+    result = run_experiment.train_torch_select_best(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        loss_fn=loss_fn,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        n_epochs=3,
+        device="cpu",
+    )
+
+    assert len(training_calls) == 3
+
+    assert result["best_epoch"] == 2
+    assert result["best_val_macro_f1"] == pytest.approx(0.9)
+
+    # The final training epoch reached weight=3.
+    # The selected checkpoint must restore weight=2.
+    assert model.weight.item() == pytest.approx(2.0)
+
+
+def test_runner_selects_best_from_val_and_saves_weights(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Select on validation only and save the best, not final, weights."""
+
+    runs_dir = tmp_path / "runs"
+
+    config = {
+        "family": "torch",
+        "registry_name": "fake_torch",
+        "params": {
+            "lr": 1.0e-3,
+            "batch_size": 2,
+            "n_epochs": 3,
+        },
+    }
+
+    monkeypatch.setattr(
+        run_experiment,
+        "load_model_config",
+        lambda name: config,
+    )
+
+    model = torch.nn.Linear(1, 1, bias=False)
+
+    with torch.no_grad():
+        model.weight.fill_(0.0)
+
+    monkeypatch.setitem(
+        REGISTRY,
+        "fake_torch",
+        lambda in_channels: model,
+    )
+
+    train_dataset = _fake_sleep_epochs_dataset(4, 1, seed=10)
+    val_dataset = _fake_sleep_epochs_dataset(4, 1, seed=20)
+
+    requested_splits = []
+
+    def fake_get_split_dataset(data_config_name, split, channel_config):
+        assert data_config_name == "sc"
+        assert channel_config == "eog_only"
+
+        requested_splits.append(split)
+
+        if split == "train":
+            return train_dataset
+
+        if split == "val":
+            return val_dataset
+
+        pytest.fail(f"Unexpected dataset split: {split}")
+
+    monkeypatch.setattr(
+        run_experiment,
+        "get_split_dataset",
+        fake_get_split_dataset,
+    )
+
+    training_calls = []
+
+    def fake_train(**kwargs):
+        assert kwargs["n_epochs"] == 1
+        assert kwargs["train_loader"].dataset is train_dataset
+        assert kwargs["val_loader"].dataset is val_dataset
+
+        training_calls.append(kwargs)
+
+        with torch.no_grad():
+            kwargs["model"].weight.add_(1.0)
+
+    def fake_predict(model_arg, loader_arg, device):
+        assert loader_arg.dataset is val_dataset
+
+        epoch = int(model_arg.weight.item())
+
+        return np.array([1]), np.array([epoch])
+
+    def fake_metrics(y_true, y_pred):
+        scores = {
+            1: 0.4,
+            2: 0.9,
+            3: 0.3,
+        }
+
+        return {"macro_f1": scores[int(y_pred[0])]}
+
+    monkeypatch.setattr(run_experiment, "train_torch_model", fake_train)
+    monkeypatch.setattr(run_experiment, "predict_torch_on_loader", fake_predict)
+    monkeypatch.setattr(run_experiment, "compute_metrics", fake_metrics)
+
+    trained_model, family, in_channels = run_experiment.train_or_load_model(
+        model_name="fake_torch_model",
+        channels="eog_only",
+        train_on="sc",
+        device="cpu",
+        runs_dir=runs_dir,
+    )
+
+    assert family == "torch"
+    assert in_channels == 1
+
+    # Training must never access the test split.
+    assert requested_splits == ["train", "val"]
+    assert len(training_calls) == 3
+
+    # Best epoch is 2, although training finished at epoch 3.
+    assert trained_model.weight.item() == pytest.approx(2.0)
+
+    ckpt_dir = run_experiment.checkpoint_dir_for(
+        "fake_torch_model",
+        "eog_only",
+        "sc",
+        runs_dir=runs_dir,
+    )
+
+    # Verify the actual file on disk.
+    saved_weights = torch.load(
+        ckpt_dir / "model.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+
+    assert saved_weights["weight"].item() == pytest.approx(2.0)
+
+    with open(ckpt_dir / "selection.json", encoding="utf-8") as f:
+        selection = json.load(f)
+
+    assert selection["best_epoch"] == 2
+    assert selection["best_val_macro_f1"] == pytest.approx(0.9)
+    assert selection["selection_split"] == "val"
