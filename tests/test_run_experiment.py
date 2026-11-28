@@ -115,6 +115,16 @@ def test_train_or_load_model_skips_existing_checkpoint(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    (ckpt_dir / "selection.json").write_text(
+        json.dumps({
+            "selection_split": "val",
+            "selection_metric": "macro_f1",
+            "best_epoch": 1,
+            "best_val_macro_f1": 0.5,
+        }),
+        encoding="utf-8",
+    )
+
     loaded_model, family, in_channels = run_experiment.train_or_load_model(
         "attnsleep", "eog_only", "sc", device="cpu", force=False, epochs_override=None, runs_dir=runs_dir
     )
@@ -685,3 +695,77 @@ def test_runner_selects_best_from_val_and_saves_weights(
     assert selection["best_epoch"] == 2
     assert selection["best_val_macro_f1"] == pytest.approx(0.9)
     assert selection["selection_split"] == "val"
+
+
+def test_train_or_load_model_rejects_missing_selection_metadata(
+    tmp_path: Path,
+) -> None:
+    """Torch checkpoints without selection.json must require --force."""
+
+    runs_dir = tmp_path / "runs"
+
+    ckpt_dir = run_experiment.checkpoint_dir_for(
+        "attnsleep", "eog_only", "sc", runs_dir=runs_dir
+    )
+    ckpt_dir.mkdir(parents=True)
+
+    config = run_experiment.load_model_config("attnsleep")
+
+    effective_config = run_experiment.make_effective_checkpoint_config(
+        model_name="attnsleep",
+        channels="eog_only",
+        train_on="sc",
+        config=config,
+    )
+
+    (ckpt_dir / "config.json").write_text(
+        json.dumps(effective_config),
+        encoding="utf-8",
+    )
+
+    # The weights exist, but selection.json does not.
+    (ckpt_dir / "model.pt").touch()
+
+    with pytest.raises(RuntimeError, match="--force"):
+        run_experiment.train_or_load_model(
+            "attnsleep",
+            "eog_only",
+            "sc",
+            device="cpu",
+            runs_dir=runs_dir,
+        )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{invalid-json",
+        "[]",
+        (
+            '{"selection_split": "test", "selection_metric": "macro_f1", '
+            '"best_epoch": 2, "best_val_macro_f1": 0.8}'
+        ),
+        (
+            '{"selection_split": "val", "selection_metric": "macro_f1", '
+            '"best_epoch": 4, "best_val_macro_f1": 0.8}'
+        ),
+        (
+            '{"selection_split": "val", "selection_metric": "macro_f1", '
+            '"best_epoch": 2, "best_val_macro_f1": 1.5}'
+        ),
+    ],
+)
+def test_validate_checkpoint_selection_rejects_invalid_metadata(
+    tmp_path: Path,
+    content: str,
+) -> None:
+    """Invalid selection metadata must require explicit retraining."""
+
+    selection_path = tmp_path / "selection.json"
+    selection_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="--force"):
+        run_experiment.validate_checkpoint_selection_metadata(
+            selection_path,
+            n_epochs=3,
+        )

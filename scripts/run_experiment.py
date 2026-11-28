@@ -143,6 +143,52 @@ def validate_checkpoint_config(
         )
 
 
+def validate_checkpoint_selection_metadata(
+    selection_path: Path,
+    n_epochs: int,
+) -> None:
+    """Validate metadata describing the selected PyTorch checkpoint."""
+
+    if not selection_path.is_file():
+        raise RuntimeError(
+            f"Checkpoint selection metadata missing: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+    try:
+        with open(selection_path, encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Cannot read checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        ) from exc
+
+    if not isinstance(metadata, dict):
+        raise RuntimeError(
+            f"Invalid checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+    best_epoch = metadata.get("best_epoch")
+    best_score = metadata.get("best_val_macro_f1")
+
+    valid = (
+        metadata.get("selection_split") == "val"
+        and metadata.get("selection_metric") == "macro_f1"
+        and type(best_epoch) is int
+        and 1 <= best_epoch <= n_epochs
+        and type(best_score) in (int, float)
+        and 0.0 <= best_score <= 1.0
+    )
+
+    if not valid:
+        raise RuntimeError(
+            f"Invalid checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+
 def channel_names_for(channel_config: str) -> list[str]:
     """Convertit une clé de `CHANNEL_CONFIGS` (exemple: "eeg_only") en la liste de noms de
     canaux correspondante (ex. ["EEG Fpz-Cz", "EEG Pz-Oz"]), c'est l'interface
@@ -199,6 +245,11 @@ def train_or_load_model(
             ckpt_dir / "config.json",
             effective_config,
         )
+        if family == "torch":
+            validate_checkpoint_selection_metadata(
+                ckpt_dir / "selection.json",
+                n_epochs=effective_config["params"]["n_epochs"],
+            )
         print(f"Checkpoint existant trouvé ({weights_path}) - entraînement sauté (--force pour réentraîner).")
         if family == "torch":
             model = REGISTRY[registry_name](in_channels)
