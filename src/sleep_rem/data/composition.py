@@ -187,6 +187,11 @@ def load_epochs_for_records(
         record_id_per_epoch.extend([record_id] * len(labels))
 
     signals = np.concatenate(signals_per_record, axis=0)
+
+    # Release the individual recording arrays after concatenation.
+    # The concatenated array now contains all the required signals.
+    del signals_per_record
+
     if normalize:
         stats = load_channel_stats(channel_stats_path)
         signals = normalize_signals(signals, stats, channel_indices)

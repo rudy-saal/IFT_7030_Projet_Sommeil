@@ -74,7 +74,22 @@ def normalize_signals(signals: np.ndarray, stats: dict, channel_indices: list[in
     dans config.py) sert donc à sélectionner, dans `stats`, les bonnes
     moyennes/écarts-types correspondant aux canaux effectivement présents dans
     `signals`, et dans le même ordre
+
+    Note: This function modifies the input array in place.
+    The input must be a writable floating-point NumPy array.
     """
-    mean = np.array(stats["mean"])[channel_indices].reshape(1, -1, 1)
-    std = np.array(stats["std"])[channel_indices].reshape(1, -1, 1)
-    return (signals - mean) / std
+
+    # Keep normalization statistics in the same dtype as the input signals.
+    mean = np.asarray(
+        stats["mean"], dtype=signals.dtype
+    )[channel_indices].reshape(1, -1, 1)
+
+    std = np.asarray(
+        stats["std"], dtype=signals.dtype
+    )[channel_indices].reshape(1, -1, 1)
+
+    # Normalize in place to avoid allocating large intermediate arrays.
+    np.subtract(signals, mean, out=signals)
+    np.divide(signals, std, out=signals)
+
+    return signals
