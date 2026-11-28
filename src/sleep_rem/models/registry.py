@@ -60,7 +60,10 @@ en suivant exactement le même patron que "attnsleep" ci-dessous, par exemple :
 """
 
 from sleep_rem.models.attnsleep.model import make_attnsleep
+from sleep_rem.models.cnn1d import make_cnn1d
+
 
 REGISTRY: dict = {
     "attnsleep": make_attnsleep,
+    "cnn1d": make_cnn1d,
 }
