@@ -1,0 +1,2 @@
+model,channels,train_on,eval_on,macro_f1,rem_precision,rem_recall,rem_f1,kappa,accuracy
+cnn1d,eeg_eog,sc,sc,0.8596571274430411,0.7113282158641544,0.8368910782703887,0.7690179806362379,0.719710965976424,0.9181955824723904
