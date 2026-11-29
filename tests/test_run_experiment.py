@@ -90,6 +90,34 @@ def test_append_to_comparison_table_replaces_existing_combo(tmp_path: Path) -> N
     assert table.iloc[0]["macro_f1"] == 0.9
 
 
+def test_append_to_comparison_table_keeps_rows_sorted(tmp_path: Path) -> None:
+    """Ajouté le 2026-11-29 (centralisation des résultats en équipe): Le fichier est
+    maintenant suivi par git et partagé, donc l'ORDRE des lignes doit être déterministe
+    (tri par model/channels/train_on/eval_on) peu importe dans quel ordre les lignes
+    ont été ajoutées - sinon 2 coéquipiers qui ajoutent des lignes différentes
+    produiraient des diffs Git qui se chevauchent pour rien"""
+    table_path = tmp_path / "comparison_table.csv"
+
+    def make_row(model: str, channels: str) -> dict:
+        return {
+            "model": model, "channels": channels, "train_on": "sc", "eval_on": "sc",
+            "macro_f1": 0.5, "rem_precision": 0.5, "rem_recall": 0.5, "rem_f1": 0.5, "kappa": 0.5, "accuracy": 0.5,
+        }
+
+    # Ajoutées volontairement dans le désordre alphabétique
+    run_experiment.append_to_comparison_table(make_row("xgboost", "eeg_eog"), comparison_table_path=table_path)
+    run_experiment.append_to_comparison_table(make_row("attnsleep", "eog_only"), comparison_table_path=table_path)
+    run_experiment.append_to_comparison_table(make_row("attnsleep", "eeg_eog"), comparison_table_path=table_path)
+
+    table = pd.read_csv(table_path)
+
+    assert list(zip(table["model"], table["channels"])) == [
+        ("attnsleep", "eeg_eog"),
+        ("attnsleep", "eog_only"),
+        ("xgboost", "eeg_eog"),
+    ]
+
+
 def test_train_or_load_model_skips_existing_checkpoint(tmp_path: Path) -> None:
     """Si un checkpoint existe déjà pour (model, channels, train_on), train_or_load_model
     doit le CHARGER plutôt que de relancer un entraînement (qui dépendrait du vrai

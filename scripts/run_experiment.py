@@ -470,24 +470,36 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
     return compute_metrics(y_true, y_pred)
 
 
+COMPARISON_TABLE_KEY_COLUMNS = ["model", "channels", "train_on", "eval_on"]
+
+
 def append_to_comparison_table(row: dict, comparison_table_path: Path = COMPARISON_TABLE_PATH) -> None:
     """Ajoute `row` à `results/comparison_table.csv`, une ligne par (model, channels,
     train_on, eval_on).
     Si une ligne existe déjà pour cette EXACTE combinaison (rerun du même `run_experiment.py`),
     elle est REMPLACÉE plutôt que dupliquée, sinon le tableau accumulerait des lignes
-    obsolètes à chaque relance"""
+    obsolètes à chaque relance.
+
+    Le tableau est systématiquement RETRIÉ (par model/channels/train_on/eval_on) avant
+    d'être réécrit sur disque, ce fichier est maintenant suivi par git et partagé par
+    toute l'équipe (chacun lance ses propres entraînements en local), un ordre fixe et
+    déterministe évite des diffs Git bruyants/des conflits qui n'en sont pas vraiment
+    (2 personnes qui ajoutent des lignes DIFFÉRENTES n'ont aucune raison de se marcher
+    sur les pieds juste parce que pandas les aurait placées dans un ordre différent)"""
     comparison_table_path.parent.mkdir(parents=True, exist_ok=True)
-    key_columns = ["model", "channels", "train_on", "eval_on"]
 
     new_row = pd.DataFrame([row])
 
     if comparison_table_path.exists():
         table = pd.read_csv(comparison_table_path)
-        same_combo = (table[key_columns] == pd.Series({k: row[k] for k in key_columns})).all(axis=1)
+        same_combo = (table[COMPARISON_TABLE_KEY_COLUMNS] == pd.Series({k: row[k] for k in COMPARISON_TABLE_KEY_COLUMNS})).all(
+            axis=1
+        )
         table = pd.concat([table[~same_combo], new_row], ignore_index=True)
     else:
         table = new_row
 
+    table = table.sort_values(by=COMPARISON_TABLE_KEY_COLUMNS, ignore_index=True)
     table.to_csv(comparison_table_path, index=False)
 
 
