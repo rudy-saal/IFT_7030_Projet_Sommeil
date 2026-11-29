@@ -56,7 +56,7 @@ def hjorth_params(signal_1d):
 
     return activity, mobility, complexity
 
-def extract_features(signal, channel_config):
+def extract_features(signal):
     """Extract classical features from a single epoch (1D per channel).
 
     Args:
@@ -68,16 +68,6 @@ def extract_features(signal, channel_config):
         channels present in the given channel config.
     """
     features = []
-
-    # if channel_config == "eog_only":
-    #     channels_to_use = [0]  # EOG channel
-    # elif channel_config == "eeg_only":
-    #     channels_to_use = [1, 2]  # EEG channels
-    # elif channel_config == "eeg_eog":
-    #     channels_to_use = [0, 1, 2]  # EOG + EEG channels
-    # else:
-    #     raise ValueError(f"Unknown channel config: {channel_config}")
-
 
     for ch_idx in range(len(signal)):
         signal_1d = signal[ch_idx]
@@ -94,7 +84,7 @@ def extract_features(signal, channel_config):
 
 
 
-def build_feature_matrix(signals, channel_names):
+def build_feature_matrix(signals):
     """Build feature matrix for a batch of signals.
 
     Args:
@@ -106,7 +96,7 @@ def build_feature_matrix(signals, channel_names):
         """
     feature_list = []
     for signal in signals:
-        epoch_features = extract_features(signal, channel_names)
+        epoch_features = extract_features(signal)
         feature_list.append(epoch_features)
 
     return np.array(feature_list)

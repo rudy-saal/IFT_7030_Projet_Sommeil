@@ -191,7 +191,7 @@ def train_or_load_model(
 
         model = REGISTRY[registry_name](in_channels)
         train_arrays = get_split_arrays(train_on, "train", channels)
-        X_train = build_feature_matrix(train_arrays["signals"], channels)
+        X_train = build_feature_matrix(train_arrays["signals"])
         model = fit_classical(model, X_train, train_arrays["labels"])
 
         with open(weights_path, "wb") as f:
