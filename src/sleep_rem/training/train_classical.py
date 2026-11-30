@@ -16,5 +16,10 @@ def fit_classical(model, X_train, y_train):
     Returns:
         Fitted model.
     """
+    import numpy as np
+    if "scale_pos_weight" in model.get_params():
+        neg, pos = np.bincount(y_train)
+        model.set_params(scale_pos_weight=neg / pos)
+
     model.fit(X_train, y_train)
     return model

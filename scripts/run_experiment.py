@@ -230,7 +230,7 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
         from sleep_rem.features.classical_features import build_feature_matrix
 
         arrays = get_split_arrays(eval_on, "test", channels)
-        X_eval = build_feature_matrix(arrays["signals"], channels)
+        X_eval = build_feature_matrix(arrays["signals"])
         y_true = arrays["labels"]
         y_pred = estimator.predict(X_eval)
 

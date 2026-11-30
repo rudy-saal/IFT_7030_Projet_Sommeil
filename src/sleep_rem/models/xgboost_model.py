@@ -15,7 +15,7 @@ def make_xgboost(in_channels: int):
     """Factory for an XGBoost baseline model."""
 
     return xgb.XGBClassifier(
-        scale_pos_weight=1.0,  # TODO: compute inverse REM frequency from training set
+        scale_pos_weight=1.0,  # Value modified in fit_classical() based on training labels to handle class imbalance
         use_label_encoder=False,
         eval_metric="logloss",
     )
