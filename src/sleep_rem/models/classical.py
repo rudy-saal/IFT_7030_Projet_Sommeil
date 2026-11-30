@@ -1,3 +1,8 @@
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+
 """Classical baseline: StandardScaler + LogisticRegression/RandomForest.
 
 TODO (Jalon 3 — Personne A):
@@ -10,3 +15,25 @@ Interface: .fit(X, y) / .predict(X) / .predict_proba(X) on a 2D feature matrix
 uniform call signature across every models/registry.py entry (see that file's
 docstring for the full convention, decided 2026-11-19).
 """
+
+
+def make_logreg(in_channels: int):
+    """Factory for a classical LogisticRegression baseline model."""
+
+
+    return Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("logreg", LogisticRegression(class_weight="balanced")),
+        ]
+    )
+
+def make_random_forest(in_channels: int):
+    """Factory for a classical RandomForestClassifier baseline model."""
+
+    return Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("rf", RandomForestClassifier(class_weight="balanced")),
+        ]
+    )
