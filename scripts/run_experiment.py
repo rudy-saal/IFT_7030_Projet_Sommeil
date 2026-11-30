@@ -26,11 +26,12 @@ branche plantera avec un ImportError explicite tant qu'ils ne sont pas implémen
 c'est attendu
 """
 
-import argparse
 import json
 import pickle
 import sys
+from copy import deepcopy
 from pathlib import Path
+import argparse
 
 import pandas as pd
 import torch
@@ -81,6 +82,113 @@ def load_model_config(name: str) -> dict:
         return yaml.safe_load(f)
 
 
+def make_effective_checkpoint_config(
+    model_name: str,
+    channels: str,
+    train_on: str,
+    config: dict,
+    epochs_override: int | None = None,
+) -> dict:
+    """Build the effective training configuration for checkpoint validation.
+
+    Include command-line overrides without modifying the original YAML config.
+    """
+    effective_config = deepcopy(config)
+
+    if effective_config["family"] == "torch" and epochs_override is not None:
+        effective_config["params"]["n_epochs"] = epochs_override
+
+    checkpoint_config = {
+        "model": model_name,
+        "channels": channels,
+        "train_on": train_on,
+        **effective_config,
+    }
+
+    if effective_config["family"] == "torch":
+        checkpoint_config["checkpoint_selection"] = "best_val_macro_f1"
+
+    return checkpoint_config
+
+
+def validate_checkpoint_config(
+    config_path: Path,
+    expected_config: dict,
+) -> None:
+    """Reject missing or incompatible checkpoint metadata.
+
+    Existing checkpoints must match the effective training configuration.
+    Use --force to explicitly authorize retraining.
+    """
+    if not config_path.is_file():
+        raise RuntimeError(
+            f"Checkpoint configuration missing: {config_path}. "
+            "Use --force to retrain."
+        )
+
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            saved_config = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Cannot read checkpoint configuration: {config_path}. "
+            "Use --force to retrain."
+        ) from exc
+
+    if saved_config != expected_config:
+        raise RuntimeError(
+            f"Checkpoint configuration mismatch: {config_path}. "
+            "The saved training configuration differs from the requested one. "
+            "Use --force to retrain."
+        )
+
+
+def validate_checkpoint_selection_metadata(
+    selection_path: Path,
+    n_epochs: int,
+) -> None:
+    """Validate metadata describing the selected PyTorch checkpoint."""
+
+    if not selection_path.is_file():
+        raise RuntimeError(
+            f"Checkpoint selection metadata missing: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+    try:
+        with open(selection_path, encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Cannot read checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        ) from exc
+
+    if not isinstance(metadata, dict):
+        raise RuntimeError(
+            f"Invalid checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+    best_epoch = metadata.get("best_epoch")
+    best_score = metadata.get("best_val_macro_f1")
+
+    valid = (
+        metadata.get("selection_split") == "val"
+        and metadata.get("selection_metric") == "macro_f1"
+        and type(best_epoch) is int
+        and 1 <= best_epoch <= n_epochs
+        and type(best_score) in (int, float)
+        and 0.0 <= best_score <= 1.0
+    )
+
+    if not valid:
+        raise RuntimeError(
+            f"Invalid checkpoint selection metadata: {selection_path}. "
+            "Use --force to retrain."
+        )
+
+
 def channel_names_for(channel_config: str) -> list[str]:
     """Convertit une clé de `CHANNEL_CONFIGS` (exemple: "eeg_only") en la liste de noms de
     canaux correspondante (ex. ["EEG Fpz-Cz", "EEG Pz-Oz"]), c'est l'interface
@@ -121,10 +229,27 @@ def train_or_load_model(
     registry_name = config["registry_name"]
     in_channels = len(CHANNEL_CONFIGS[channels])
 
+    effective_config = make_effective_checkpoint_config(
+        model_name=model_name,
+        channels=channels,
+        train_on=train_on,
+        config=config,
+        epochs_override=epochs_override,
+    )
+
     ckpt_dir = checkpoint_dir_for(model_name, channels, train_on, runs_dir)
     weights_path = ckpt_dir / ("model.pt" if family == "torch" else "model.pkl")
 
     if weights_path.exists() and not force:
+        validate_checkpoint_config(
+            ckpt_dir / "config.json",
+            effective_config,
+        )
+        if family == "torch":
+            validate_checkpoint_selection_metadata(
+                ckpt_dir / "selection.json",
+                n_epochs=effective_config["params"]["n_epochs"],
+            )
         print(f"Checkpoint existant trouvé ({weights_path}) - entraînement sauté (--force pour réentraîner).")
         if family == "torch":
             model = REGISTRY[registry_name](in_channels)
@@ -138,7 +263,7 @@ def train_or_load_model(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     if family == "torch":
-        model = REGISTRY[registry_name](in_channels)
+        model = REGISTRY[registry_name](in_channels).to(device)
         train_dataset = get_split_dataset(train_on, "train", channels)
         val_dataset = get_split_dataset(train_on, "val", channels)
 
@@ -169,7 +294,7 @@ def train_or_load_model(
         train_loader = DataLoader(train_dataset, batch_size=params["batch_size"], shuffle=True)
         val_loader = DataLoader(val_dataset, batch_size=params["batch_size"], shuffle=False)
 
-        train_torch_model(
+        selection_info = train_torch_select_best(
             model=model,
             train_loader=train_loader,
             val_loader=val_loader,
@@ -179,7 +304,18 @@ def train_or_load_model(
             n_epochs=n_epochs,
             device=device,
         )
+
+        # The model now contains the weights from the best validation epoch.
         torch.save(model.state_dict(), weights_path)
+
+        selection_metadata = {
+            "selection_split": "val",
+            "selection_metric": "macro_f1",
+            **selection_info,
+        }
+
+        with open(ckpt_dir / "selection.json", "w", encoding="utf-8") as f:
+            json.dump(selection_metadata, f, indent=2)
 
     elif family == "classical":
         # Imports locaux (pas en haut du fichier): Ces 2 modules sont encore des
@@ -203,9 +339,107 @@ def train_or_load_model(
         )
 
     with open(ckpt_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump({"model": model_name, "channels": channels, "train_on": train_on, **config}, f, indent=2)
+        json.dump(effective_config, f, indent=2)
 
     return model, family, in_channels
+
+
+def predict_torch_on_loader(model, loader, device: str):
+    """Return true labels and predicted classes from a PyTorch DataLoader.
+
+    The caller decides which dataset split the loader represents.
+    """
+    model.eval()
+
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for signals, labels in loader:
+            logits = model(signals.to(device))
+
+            all_preds.append(logits.argmax(dim=1).cpu())
+            all_labels.append(labels.cpu())
+
+    if not all_labels:
+        raise ValueError("Prediction DataLoader is empty.")
+
+    y_true = torch.cat(all_labels).numpy()
+    y_pred = torch.cat(all_preds).numpy()
+
+    return y_true, y_pred
+
+
+def train_torch_select_best(
+    model,
+    train_loader,
+    val_loader,
+    loss_fn,
+    optimizer,
+    scheduler,
+    n_epochs: int,
+    device: str,
+) -> dict:
+    """Train one epoch at a time and restore the best validation model.
+
+    Selection uses macro-F1 on the validation loader only.
+    """
+    if n_epochs < 1:
+        raise ValueError("n_epochs must be at least 1.")
+
+    best_val_macro_f1 = float("-inf")
+    best_epoch = None
+    best_state = None
+
+    for epoch in range(1, n_epochs + 1):
+        print(f"\n=== Training epoch {epoch}/{n_epochs} ===")
+
+        train_torch_model(
+            model=model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            loss_fn=loss_fn,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            n_epochs=1,
+            device=device,
+        )
+
+        y_true, y_pred = predict_torch_on_loader(
+            model,
+            val_loader,
+            device,
+        )
+
+        metrics = compute_metrics(y_true, y_pred)
+        val_macro_f1 = metrics["macro_f1"]
+
+        print(f"Validation macro-F1: {val_macro_f1:.4f}")
+
+        if val_macro_f1 > best_val_macro_f1:
+            best_val_macro_f1 = val_macro_f1
+            best_epoch = epoch
+
+            # Make an independent CPU copy, including model buffers.
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+
+            print(f"New best model at epoch {epoch}!")
+
+    # Restore the selected model rather than keeping the final epoch.
+    model.load_state_dict(best_state)
+
+    print(
+        f"\nBest epoch: {best_epoch}/{n_epochs} | "
+        f"Best validation macro-F1: {best_val_macro_f1:.4f}"
+    )
+
+    return {
+        "best_epoch": best_epoch,
+        "best_val_macro_f1": best_val_macro_f1,
+    }
 
 
 def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -> dict:
@@ -216,15 +450,11 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
         dataset = get_split_dataset(eval_on, "test", channels)
         loader = DataLoader(dataset, batch_size=128, shuffle=False)
 
-        estimator.eval()
-        all_preds, all_labels = [], []
-        with torch.no_grad():
-            for signals, labels in loader:
-                logits = estimator(signals.to(device))
-                all_preds.append(logits.argmax(dim=1).cpu())
-                all_labels.append(labels)
-        y_pred = torch.cat(all_preds).numpy()
-        y_true = torch.cat(all_labels).numpy()
+        y_true, y_pred = predict_torch_on_loader(
+            estimator,
+            loader,
+            device,
+        )
 
     elif family == "classical":
         from sleep_rem.features.classical_features import build_feature_matrix
@@ -240,24 +470,36 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
     return compute_metrics(y_true, y_pred)
 
 
+COMPARISON_TABLE_KEY_COLUMNS = ["model", "channels", "train_on", "eval_on"]
+
+
 def append_to_comparison_table(row: dict, comparison_table_path: Path = COMPARISON_TABLE_PATH) -> None:
     """Ajoute `row` à `results/comparison_table.csv`, une ligne par (model, channels,
     train_on, eval_on).
     Si une ligne existe déjà pour cette EXACTE combinaison (rerun du même `run_experiment.py`),
     elle est REMPLACÉE plutôt que dupliquée, sinon le tableau accumulerait des lignes
-    obsolètes à chaque relance"""
+    obsolètes à chaque relance.
+
+    Le tableau est systématiquement RETRIÉ (par model/channels/train_on/eval_on) avant
+    d'être réécrit sur disque, ce fichier est maintenant suivi par git et partagé par
+    toute l'équipe (chacun lance ses propres entraînements en local), un ordre fixe et
+    déterministe évite des diffs Git bruyants/des conflits qui n'en sont pas vraiment
+    (2 personnes qui ajoutent des lignes DIFFÉRENTES n'ont aucune raison de se marcher
+    sur les pieds juste parce que pandas les aurait placées dans un ordre différent)"""
     comparison_table_path.parent.mkdir(parents=True, exist_ok=True)
-    key_columns = ["model", "channels", "train_on", "eval_on"]
 
     new_row = pd.DataFrame([row])
 
     if comparison_table_path.exists():
         table = pd.read_csv(comparison_table_path)
-        same_combo = (table[key_columns] == pd.Series({k: row[k] for k in key_columns})).all(axis=1)
+        same_combo = (table[COMPARISON_TABLE_KEY_COLUMNS] == pd.Series({k: row[k] for k in COMPARISON_TABLE_KEY_COLUMNS})).all(
+            axis=1
+        )
         table = pd.concat([table[~same_combo], new_row], ignore_index=True)
     else:
         table = new_row
 
+    table = table.sort_values(by=COMPARISON_TABLE_KEY_COLUMNS, ignore_index=True)
     table.to_csv(comparison_table_path, index=False)
 
 
