@@ -242,13 +242,17 @@ class _FakeClassicalEstimator:
 def test_train_or_load_model_classical_family_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Teste la logique de dispatch "classical" AVANT que features/classical_features.py
-    et training/train_classical.py soient réellement implémentés (Piste A, Rudy, pas
-    commencée), en substituant des versions FACTICES minimales de ces 2 dépendances,
-    pour s'assurer que le reste (lecture de config, registre, sauvegarde du
-    checkpoint) fonctionne correctement sans attendre que son travail soit fini"""
+    """Teste la logique de dispatch "classical" dans train_or_load_model (lecture de
+    config, registre, sauvegarde du checkpoint) en isolation, avec des versions,
+    FACTICES minimales de features/classical_features.py et training/train_classical.py
+    ça permet de vérifier le reste de train_or_load_model()
+    sans dépendre de la vraie extraction de features (plus lent, pas le but ici).
 
-    def fake_build_feature_matrix(signals, channel_names):
+    build_feature_matrix() ne prend plus qu'un seul argument (`signals`) depuis que
+    Rudy a retiré le paramètre channel_config, devenu inutile, voir
+    classical_features.py::extract_features()."""
+
+    def fake_build_feature_matrix(signals):
         return signals.mean(axis=(1, 2)).reshape(-1, 1) # matrice 2D factice minimale
 
     def fake_fit_classical(model, X, y):
