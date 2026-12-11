@@ -17,6 +17,10 @@ xlrd==2.0.2
 pyarrow==25.0.1
 pyyaml==6.0.3
 
+# Lecture du dataset externe DCSM (Jalon 4, Niveau 2, voir
+# src/sleep_rem/data/dcsm_loader.py) - fichiers .h5, pas EDF comme Sleep-EDF
+h5py==3.16.0
+
 # Classical ML model families
 xgboost==3.2.0
 
