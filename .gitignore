@@ -227,8 +227,16 @@ data/processed/
 *.npz
 configs/paths.local.yaml
 
-# Training runs / checkpoints (results_table.csv-style aggregate CSVs stay tracked)
-results/runs/
+# Pour le dataset EXTERNE DCSM: UN sous-ensemble téléchargé par
+# scripts/10_fetch_dcsm_subset.py, environ ~1 Go/sujet, voir
+# src/sleep_rem/data/dcsm_loader.py pour plus de contexte
+data/raw_dcsm/
+
+# Training runs / checkpoints (results_table.csv-style aggregate CSVs stay tracked).
+# "runs*" pour couvrir aussi les checkpoints d'expériences
+# ponctuelles (par exemple results/runs_wake15/, results/runs_sc_plus_st/), jamais le
+# cache officiel réutilisé par toute l'équipe
+results/runs*/
 *.ckpt
 *.pt
 
