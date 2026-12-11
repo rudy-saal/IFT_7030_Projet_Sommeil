@@ -11,9 +11,14 @@ Produit une version FRANÇAISE (`results/figures/fr/`) et une version ANGLAISE
      (la meilleure pour tous les modèles, voir figure 1).
   3. `fig3_*`: vue d'ensemble compacte des 45 lignes (carte de chaleur modèle
      x [canaux, jeu d'évaluation]), utile en annexe.
-  4. `table1_*.md` / `table2_*.md`: les mêmes 2 histoires (canaux,
-     généralisation) en tableau Markdown, pour qui préfère/a besoin de valeurs
-     exactes plutôt qu'une figure dans le rapport.
+  4. `fig4_*`: analyse de sensibilité du trim de Wake (Jalon 4, Niveau 1,
+     voir scripts/08_wake_trim_sensitivity.py) : macro-F1 sur SC-test pour
+     3 durées de buffer de Wake (15/30/60 min), canal eeg_eog seulement,
+     à partir de `results/wake_trim_sensitivity.csv`.
+  5. `table1_*.md` / `table2_*.md` / `table3_*.md`: les mêmes histoires
+     (canaux, généralisation, sensibilité du trim) en tableau Markdown, pour
+     qui préfère/a besoin de valeurs exactes plutôt qu'une figure dans le
+     rapport.
 
 Usage (depuis la racine du repo, avec le venv actif) :
     python scripts/04_generate_report_figures.py
@@ -39,10 +44,13 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPARISON_TABLE_PATH = REPO_ROOT / "results" / "comparison_table.csv"
+WAKE_SENSITIVITY_TABLE_PATH = REPO_ROOT / "results" / "wake_trim_sensitivity.csv"
+SC_PLUS_ST_TABLE_PATH = REPO_ROOT / "results" / "sc_plus_st_experiment.csv"
+DCSM_TABLE_PATH = REPO_ROOT / "results" / "dcsm_generalization.csv"
 FIGURES_DIR = REPO_ROOT / "results" / "figures"
 
 # Palette catégorielle (3 premières teintes de la palette de référence
-# dataviz - les seules validées "all-pairs" pour 3 catégories simultanées).
+# dataviz, les seules validées "all-pairs" pour 3 catégories simultanées).
 CATEGORICAL_COLORS = ["#2a78d6", "#eb6834", "#1baf7a"]  # bleu, orange, aqua
 
 # Rampe séquentielle bleue (une seule teinte, clair -> foncé), utilisée pour la
@@ -56,9 +64,20 @@ TEXT_PRIMARY = "#0b0b0b"
 TEXT_SECONDARY = "#52514e"
 GRIDLINE = "#e1e0d9"
 
-MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+# "tinysleepnet" (Jalon 4) a été ajouté APRÈS les 5 premiers modèles,
+# mais couvre exactement la même grille complète (3 canaux x 3 jeux
+# d'évaluation, voir scripts/12_train_tinysleepnet.py), donc inclus directement
+# dans MODEL_ORDER plutôt que traité à part comme sc_plus_st/DCSM (qui eux ne
+# couvrent qu'une partie de la grille, canal eeg_eog seulement, pour les 5
+# premiers modèles uniquement, voir fig5/fig6 plus bas).
+MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet"]
+# Les 5 modèles couverts par l'expérience sc_plus_st (scripts/09_sc_plus_st_experiment.py),
+# (TODO) tinysleepnet n'en fait PAS encore partie (ajouté après coup, jamais ré-exécuté pour cette analyse).
+SC_PLUS_ST_MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
 CHANNEL_ORDER = ["eeg_only", "eog_only", "eeg_eog"]
 EVAL_ORDER = ["sc", "st_placebo", "st_temazepam"]
+BUFFER_MIN_ORDER = [15, 30, 60]
+TRAIN_SOURCE_ORDER = ["sc", "sc_plus_st"]
 
 # Toutes les chaînes affichées, par langue, une seule source à modifier pour
 # ajouter une 3e langue plus tard, plutôt que de dupliquer les fonctions de
@@ -72,9 +91,12 @@ LABELS = {
             "xgboost": "XGBoost",
             "cnn1d": "CNN1D",
             "attnsleep": "AttnSleep",
+            "tinysleepnet": "TinySleepNet",
         },
         "channel": {"eeg_only": "EEG seul", "eog_only": "EOG seul", "eeg_eog": "EEG+EOG"},
         "eval": {"sc": "SC-test", "st_placebo": "ST-placebo", "st_temazepam": "ST-temazépam"},
+        "buffer_min": {15: "15 min", 30: "30 min (défaut)", 60: "60 min"},
+        "train_source": {"sc": "SC seulement", "sc_plus_st": "SC+ST (11 sujets ajoutés)"},
         "macro_f1": "Macro-F1",
         "fig1_title": "Comparaison de canaux - Macro-F1 sur SC-test",
         "fig1_filename": "fig1_comparaison_canaux.png",
@@ -82,10 +104,23 @@ LABELS = {
         "fig2_filename": "fig2_generalisation_sc_st.png",
         "fig3_title": "Grille complète du Jalon 4 - Macro-F1 (45 combinaisons)",
         "fig3_filename": "fig3_grille_complete.png",
+        "fig4_title": "Sensibilité du trim de Wake - Macro-F1 sur SC-test (canaux : EEG+EOG)",
+        "fig4_filename": "fig4_sensibilite_trim_wake.png",
+        "fig5_title": "Entraînement combiné SC+ST - Macro-F1 moyen sur ST tenu à l'écart (canaux : EEG+EOG)",
+        "fig5_filename": "fig5_entrainement_combine_sc_st.png",
+        "fig6_title": "Généralisation externe - DCSM (macro-F1, canaux : EEG+EOG, 30 sujets)",
+        "fig6_filename": "fig6_generalisation_dcsm.png",
         "table1_title": "Tableau 1 - Comparaison de canaux (macro-F1 sur SC-test)",
         "table1_filename": "table1_comparaison_canaux.md",
         "table2_title": "Tableau 2 - Généralisation SC → ST (macro-F1, canaux EEG+EOG)",
         "table2_filename": "table2_generalisation_sc_st.md",
+        "table3_title": "Tableau 3 - Sensibilité du trim de Wake (macro-F1 sur SC-test, canaux EEG+EOG)",
+        "table3_filename": "table3_sensibilite_trim_wake.md",
+        "table4_title": "Tableau 4 - Entraînement combiné SC+ST, détail complet (macro-F1, canaux EEG+EOG)",
+        "table4_filename": "table4_entrainement_combine_sc_st.md",
+        "table4_cols": ["SC (SC)", "SC (SC+ST)", "Placebo (SC)", "Placebo (SC+ST)", "Temazépam (SC)", "Temazépam (SC+ST)"],
+        "table5_title": "Tableau 5 - Généralisation externe DCSM (macro-F1, canaux EEG+EOG)",
+        "table5_filename": "table5_generalisation_dcsm.md",
         "table_model_col": "Modèle",
     },
     "en": {
@@ -95,9 +130,12 @@ LABELS = {
             "xgboost": "XGBoost",
             "cnn1d": "CNN1D",
             "attnsleep": "AttnSleep",
+            "tinysleepnet": "TinySleepNet",
         },
         "channel": {"eeg_only": "EEG only", "eog_only": "EOG only", "eeg_eog": "EEG+EOG"},
         "eval": {"sc": "SC-test", "st_placebo": "ST-placebo", "st_temazepam": "ST-temazepam"},
+        "buffer_min": {15: "15 min", 30: "30 min (default)", 60: "60 min"},
+        "train_source": {"sc": "SC only", "sc_plus_st": "SC+ST (11 subjects added)"},
         "macro_f1": "Macro-F1",
         "fig1_title": "Channel Comparison - Macro-F1 on SC-test",
         "fig1_filename": "fig1_channel_comparison.png",
@@ -105,10 +143,23 @@ LABELS = {
         "fig2_filename": "fig2_generalization_sc_st.png",
         "fig3_title": "Full Jalon 4 Grid - Macro-F1 (45 combinations)",
         "fig3_filename": "fig3_full_grid.png",
+        "fig4_title": "Wake-Trim Sensitivity - Macro-F1 on SC-test (channels: EEG+EOG)",
+        "fig4_filename": "fig4_wake_trim_sensitivity.png",
+        "fig5_title": "Combined SC+ST Training - Mean Macro-F1 on Held-Out ST (channels: EEG+EOG)",
+        "fig5_filename": "fig5_combined_sc_st_training.png",
+        "fig6_title": "External Generalization - DCSM (macro-F1, channels: EEG+EOG, 30 subjects)",
+        "fig6_filename": "fig6_dcsm_generalization.png",
         "table1_title": "Table 1 - Channel Comparison (macro-F1 on SC-test)",
         "table1_filename": "table1_channel_comparison.md",
         "table2_title": "Table 2 - SC → ST Generalization (macro-F1, EEG+EOG channels)",
         "table2_filename": "table2_generalization_sc_st.md",
+        "table3_title": "Table 3 - Wake-Trim Sensitivity (macro-F1 on SC-test, EEG+EOG channels)",
+        "table3_filename": "table3_wake_trim_sensitivity.md",
+        "table4_title": "Table 4 - Combined SC+ST Training, Full Breakdown (macro-F1, EEG+EOG channels)",
+        "table4_filename": "table4_combined_sc_st_training.md",
+        "table4_cols": ["SC (SC)", "SC (SC+ST)", "Placebo (SC)", "Placebo (SC+ST)", "Temazepam (SC)", "Temazepam (SC+ST)"],
+        "table5_title": "Table 5 - External Generalization DCSM (macro-F1, EEG+EOG channels)",
+        "table5_filename": "table5_dcsm_generalization.md",
         "table_model_col": "Model",
     },
 }
@@ -120,6 +171,30 @@ def load_table() -> pd.DataFrame:
             f"{COMPARISON_TABLE_PATH} introuvable - lancer scripts/run_all_experiments.sh d'abord."
         )
     return pd.read_csv(COMPARISON_TABLE_PATH)
+
+
+def load_wake_sensitivity_table() -> pd.DataFrame:
+    if not WAKE_SENSITIVITY_TABLE_PATH.exists():
+        raise FileNotFoundError(
+            f"{WAKE_SENSITIVITY_TABLE_PATH} introuvable - lancer scripts/08_wake_trim_sensitivity.py d'abord."
+        )
+    return pd.read_csv(WAKE_SENSITIVITY_TABLE_PATH)
+
+
+def load_sc_plus_st_table() -> pd.DataFrame:
+    if not SC_PLUS_ST_TABLE_PATH.exists():
+        raise FileNotFoundError(
+            f"{SC_PLUS_ST_TABLE_PATH} introuvable - lancer scripts/09_sc_plus_st_experiment.py d'abord."
+        )
+    return pd.read_csv(SC_PLUS_ST_TABLE_PATH)
+
+
+def load_dcsm_table() -> pd.DataFrame:
+    if not DCSM_TABLE_PATH.exists():
+        raise FileNotFoundError(
+            f"{DCSM_TABLE_PATH} introuvable - lancer scripts/10_fetch_dcsm_subset.py puis scripts/11_evaluate_on_dcsm.py d'abord."
+        )
+    return pd.read_csv(DCSM_TABLE_PATH)
 
 
 def _pivot_macro_f1(table: pd.DataFrame, group_col: str, group_order: list[str], bar_col: str, bar_order: list[str]) -> np.ndarray:
@@ -321,8 +396,164 @@ def make_figure_3_full_grid_heatmap(table: pd.DataFrame, lang: dict, out_dir: Pa
     print(f"  {out_path.name}")
 
 
+def make_figure_4_wake_trim_sensitivity(wake_table: pd.DataFrame, lang: dict, out_dir: Path) -> None:
+    """
+    Jalon 4 (Wake Trim Analysis):
+    Est-ce que WAKE_BUFFER_MIN = 30 (src/sleep_rem/config.py) est une décision robuste ou arbitraire?
+    Macro-F1 sur SC-test, canal eeg_eog uniquement (seule config testée,
+    voir scripts/08_wake_trim_sensitivity.py), pour 3 durées de buffer de Wake (15/30/60 min), un groupe par modèle.
+
+    SC_PLUS_ST_MODEL_ORDER (pas MODEL_ORDER): cette analyse a été faite AVANT
+    l'ajout de tinysleepnet, jamais ré-exécutée pour lui,
+    wake_trim_sensitivity.csv ne couvre que les 5 modèles d'origine car c'est un expérience ponctuelle pour le moment
+    """
+    matrix = _pivot_macro_f1(wake_table, "model", SC_PLUS_ST_MODEL_ORDER, "buffer_min", BUFFER_MIN_ORDER)
+
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    _grouped_bar_chart(
+        ax,
+        matrix,
+        group_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        bar_labels=[lang["buffer_min"][b] for b in BUFFER_MIN_ORDER],
+        y_label=lang["macro_f1"],
+        title=lang["fig4_title"],
+    )
+    fig.tight_layout()
+    out_path = out_dir / lang["fig4_filename"]
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+    print(f"  {out_path.name}")
+
+    _write_markdown_table(
+        matrix,
+        row_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        col_labels=[lang["buffer_min"][b] for b in BUFFER_MIN_ORDER],
+        row_header=lang["table_model_col"],
+        title=lang["table3_title"],
+        out_path=out_dir / lang["table3_filename"],
+    )
+
+
+def _pivot_sc_plus_st_heldout_mean(table: pd.DataFrame) -> np.ndarray:
+    """
+    Moyenne macro-F1(ST-placebo tenu à l'écart, ST-temazépam tenu à l'écart)
+    par (modèle, source d'entraînement), les 2 conditions montrent le même
+    sens d'effet (voir résultats), les moyenner donne une seule barre lisible
+    par source d'entraînement plutôt que de multiplier les barres par groupe.
+    """
+    matrix = np.full((len(SC_PLUS_ST_MODEL_ORDER), len(TRAIN_SOURCE_ORDER)), np.nan)
+    for i, model in enumerate(SC_PLUS_ST_MODEL_ORDER):
+        for j, train_on in enumerate(TRAIN_SOURCE_ORDER):
+            rows = table[
+                (table["model"] == model) & (table["train_on"] == train_on)
+                & (table["eval_on"].isin(["st_placebo_heldout", "st_temazepam_heldout"]))
+            ]
+            if len(rows):
+                matrix[i, j] = rows["macro_f1"].mean()
+    return matrix
+
+
+def _pivot_sc_plus_st_full(table: pd.DataFrame) -> np.ndarray:
+    """
+    Détail complet (6 colonnes: SC/placebo/temazépam, chacun avant et après
+    l'ajout des 11 sujets ST à l'entraînement), voir table4_cols dans LABELS.
+    """
+    combos = [
+        ("sc", "sc"), ("sc_plus_st", "sc"),
+        ("sc", "st_placebo_heldout"), ("sc_plus_st", "st_placebo_heldout"),
+        ("sc", "st_temazepam_heldout"), ("sc_plus_st", "st_temazepam_heldout"),
+    ]
+    matrix = np.full((len(SC_PLUS_ST_MODEL_ORDER), len(combos)), np.nan)
+    for i, model in enumerate(SC_PLUS_ST_MODEL_ORDER):
+        for j, (train_on, eval_on) in enumerate(combos):
+            row = table[(table["model"] == model) & (table["train_on"] == train_on) & (table["eval_on"] == eval_on)]
+            if len(row):
+                matrix[i, j] = row["macro_f1"].iloc[0]
+    return matrix
+
+
+def make_figure_5_sc_plus_st(sc_plus_st_table: pd.DataFrame, lang: dict, out_dir: Path) -> None:
+    """
+    Jalon 4 (SC + ST):
+    Est-ce qu'ajouter la moitié des sujets ST (11/22, voir scripts/09_sc_plus_st_experiment.py)
+    à l'entraînement, en plus de SC, change la généralisation sur les 11 sujets ST RESTANTS
+    (tenus à l'écart, jamais vus à l'entraînement)?
+    Comparaison équitable: Memes 11 sujets évalués dans les deux cas (SC seul vs SC+ST).
+    """
+    matrix = _pivot_sc_plus_st_heldout_mean(sc_plus_st_table)
+
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    _grouped_bar_chart(
+        ax,
+        matrix,
+        group_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        bar_labels=[lang["train_source"][t] for t in TRAIN_SOURCE_ORDER],
+        y_label=lang["macro_f1"],
+        title=lang["fig5_title"],
+    )
+    fig.tight_layout()
+    out_path = out_dir / lang["fig5_filename"]
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+    print(f"  {out_path.name}")
+
+    full_matrix = _pivot_sc_plus_st_full(sc_plus_st_table)
+    _write_markdown_table(
+        full_matrix,
+        row_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        col_labels=lang["table4_cols"],
+        row_header=lang["table_model_col"],
+        title=lang["table4_title"],
+        out_path=out_dir / lang["table4_filename"],
+    )
+
+
+def make_figure_6_dcsm(dcsm_table: pd.DataFrame, lang: dict, out_dir: Path) -> None:
+    """
+    Jalon 4 (DCSM): Généralisation à DCSM, un dataset EXTERNE à
+    Sleep-EDF (centre clinique différent, population clinique diverse plutôt
+    que des sujets sains, voir src/sleep_rem/data/dcsm_loader.py).
+    Une seule barre par modèle (une seule "catégorie", le macro-F1 sur DCSM, pas besoin
+    de la palette catégorielle à 3 teintes ici).
+    """
+    models_present = [m for m in SC_PLUS_ST_MODEL_ORDER if m in dcsm_table["model"].values]
+    matrix = np.full((len(models_present), 1), np.nan)
+    for i, model in enumerate(models_present):
+        row = dcsm_table[dcsm_table["model"] == model]
+        if len(row):
+            matrix[i, 0] = row["macro_f1"].iloc[0]
+
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    _grouped_bar_chart(
+        ax,
+        matrix,
+        group_labels=[lang["model"][m] for m in models_present],
+        bar_labels=["DCSM"],
+        y_label=lang["macro_f1"],
+        title=lang["fig6_title"],
+    )
+    ax.get_legend().set_visible(False)  # une seule série, le titre suffit
+    fig.tight_layout()
+    out_path = out_dir / lang["fig6_filename"]
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+    print(f"  {out_path.name}")
+
+    _write_markdown_table(
+        matrix,
+        row_labels=[lang["model"][m] for m in models_present],
+        col_labels=["DCSM"],
+        row_header=lang["table_model_col"],
+        title=lang["table5_title"],
+        out_path=out_dir / lang["table5_filename"],
+    )
+
+
 def main() -> None:
     table = load_table()
+    wake_table = load_wake_sensitivity_table()
+    sc_plus_st_table = load_sc_plus_st_table()
+    dcsm_table = load_dcsm_table()
 
     expected_rows = len(MODEL_ORDER) * len(CHANNEL_ORDER) * len(EVAL_ORDER)
     if len(table) != expected_rows:
@@ -332,6 +563,21 @@ def main() -> None:
             "les figures pourraient avoir des cases vides."
         )
 
+    expected_wake_rows = len(SC_PLUS_ST_MODEL_ORDER) * len(BUFFER_MIN_ORDER)
+    if len(wake_table) != expected_wake_rows:
+        print(
+            f"ATTENTION : {len(wake_table)} lignes dans wake_trim_sensitivity.csv, {expected_wake_rows} attendues "
+            f"({len(SC_PLUS_ST_MODEL_ORDER)} modèles x {len(BUFFER_MIN_ORDER)} durées de buffer) - "
+            "la figure 4 pourrait avoir des cases vides."
+        )
+
+    expected_sc_plus_st_rows = len(SC_PLUS_ST_MODEL_ORDER) * len(TRAIN_SOURCE_ORDER) * 3
+    if len(sc_plus_st_table) != expected_sc_plus_st_rows:
+        print(
+            f"ATTENTION : {len(sc_plus_st_table)} lignes dans sc_plus_st_experiment.csv, {expected_sc_plus_st_rows} attendues - "
+            "la figure 5 pourrait avoir des cases vides."
+        )
+
     for lang_code, lang in LABELS.items():
         out_dir = FIGURES_DIR / lang_code
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -339,6 +585,9 @@ def main() -> None:
         make_figure_1_channel_comparison(table, lang, out_dir)
         make_figure_2_generalization(table, lang, out_dir)
         make_figure_3_full_grid_heatmap(table, lang, out_dir)
+        make_figure_4_wake_trim_sensitivity(wake_table, lang, out_dir)
+        make_figure_5_sc_plus_st(sc_plus_st_table, lang, out_dir)
+        make_figure_6_dcsm(dcsm_table, lang, out_dir)
 
 
 if __name__ == "__main__":
