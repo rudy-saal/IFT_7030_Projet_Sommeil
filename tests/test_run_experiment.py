@@ -180,7 +180,7 @@ def test_train_or_load_model_torch_family_trains_and_checkpoints(tmp_path: Path,
     monkeypatch.setattr(
         run_experiment,
         "get_split_dataset",
-        lambda data_config_name, split, channel_config: _fake_sleep_epochs_dataset(
+        lambda data_config_name, split, channel_config, **kwargs: _fake_sleep_epochs_dataset(
             n_epochs=20 if split == "train" else 10, in_channels=len(CHANNEL_CONFIGS[channel_config]), seed=1
         ),
     )
@@ -262,7 +262,7 @@ def test_train_or_load_model_classical_family_dispatch(
     monkeypatch.setattr(
         run_experiment,
         "get_split_arrays",
-        lambda data_config_name, split, channel_config: {
+        lambda data_config_name, split, channel_config, **kwargs: {
             "signals": np.zeros((8, len(CHANNEL_CONFIGS[channel_config]), 3000), dtype=np.float32),
             "labels": np.array([0, 1, 0, 1, 0, 1, 0, 1]),
         },
@@ -635,7 +635,7 @@ def test_runner_selects_best_from_val_and_saves_weights(
 
     requested_splits = []
 
-    def fake_get_split_dataset(data_config_name, split, channel_config):
+    def fake_get_split_dataset(data_config_name, split, channel_config, **kwargs):
         assert data_config_name == "sc"
         assert channel_config == "eog_only"
 

@@ -39,7 +39,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from sleep_rem.config import CHANNEL_CONFIGS, CHANNEL_NAMES
-from sleep_rem.data.composition import get_split_arrays, get_split_dataset
+from sleep_rem.data.composition import DEFAULT_CACHE_DIR, DEFAULT_CHANNEL_STATS_PATH, get_split_arrays, get_split_dataset
 from sleep_rem.evaluation.metrics import compute_metrics
 from sleep_rem.models.attnsleep.losses import WeightedCrossEntropy, compute_class_weights
 from sleep_rem.models.registry import REGISTRY
@@ -214,6 +214,9 @@ def train_or_load_model(
     force: bool = False,
     epochs_override: int | None = None,
     runs_dir: Path = RUNS_DIR,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df: pd.DataFrame | None = None,
 ):
     """Construit et entraîne le modèle `model_name`, ou charge son checkpoint déjà
     existant pour (model_name, channels, train_on) si `force=False`.
@@ -221,6 +224,18 @@ def train_or_load_model(
     `epochs_override`: surcharge `n_epochs` (utile pour des runs courts de test,
     voir --epochs dans main()), ignoré pour la famille "classical" (pas de notion
     d'époque, car `.fit()` tourne une seule fois)
+
+    `cache_dir`/`channel_stats_path`/`recordings_df`:
+    Relayés tels quels à get_split_dataset()/get_split_arrays() (voir le fiochier composition.py),
+    défauts inchangés (`recordings_df=None` -> composition.py charge
+    recordings.parquet lui-meme) -> aucun impact sur les appels déjà existants
+
+    Cela nous permet de pointer vers une cache alternative (par exemple pour des scripts comme
+    scripts/08_wake_trim_sensitivity.py, qui compare des variantes du trim de Wake sans toucher a la cache officiel dans data/processed/),
+    ou de passer une copie EN MÉMOIRE de recordings.parquet avec des colonnes
+    "split" modifiées (par exemple scripts/09_sc_plus_st_experiment.py, qui teste
+    l'entraînement combiné SC+ST sans jamais modifier le vrai recordings.parquet
+    partagé par notre équipe)
 
     Retourne (modèle_ou_estimateur, family, in_channels)
     """
@@ -264,8 +279,8 @@ def train_or_load_model(
 
     if family == "torch":
         model = REGISTRY[registry_name](in_channels).to(device)
-        train_dataset = get_split_dataset(train_on, "train", channels)
-        val_dataset = get_split_dataset(train_on, "val", channels)
+        train_dataset = get_split_dataset(train_on, "train", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
+        val_dataset = get_split_dataset(train_on, "val", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
 
         params = config["params"]
         n_epochs = epochs_override if epochs_override is not None else params["n_epochs"]
@@ -326,7 +341,7 @@ def train_or_load_model(
         from sleep_rem.training.train_classical import fit_classical
 
         model = REGISTRY[registry_name](in_channels)
-        train_arrays = get_split_arrays(train_on, "train", channels)
+        train_arrays = get_split_arrays(train_on, "train", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
         X_train = build_feature_matrix(train_arrays["signals"])
         model = fit_classical(model, X_train, train_arrays["labels"])
 
@@ -442,12 +457,23 @@ def train_torch_select_best(
     }
 
 
-def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -> dict:
+def evaluate(
+    estimator,
+    family: str,
+    channels: str,
+    eval_on: str,
+    device: str,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df: pd.DataFrame | None = None,
+) -> dict:
     """Évalue `estimator` (modèle torch déjà entraîné, ou estimateur scikit-learn
     déjà `.fit()`) sur le split "test" de la composition `eval_on`, retourne le dict
-    complet de `evaluation/metrics.py::compute_metrics()`"""
+    complet de `evaluation/metrics.py::compute_metrics()`
+
+    `cache_dir`/`channel_stats_path`/`recordings_df`: voir train_or_load_model(), meme utilisation"""
     if family == "torch":
-        dataset = get_split_dataset(eval_on, "test", channels)
+        dataset = get_split_dataset(eval_on, "test", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
         loader = DataLoader(dataset, batch_size=128, shuffle=False)
 
         y_true, y_pred = predict_torch_on_loader(
@@ -459,7 +485,7 @@ def evaluate(estimator, family: str, channels: str, eval_on: str, device: str) -
     elif family == "classical":
         from sleep_rem.features.classical_features import build_feature_matrix
 
-        arrays = get_split_arrays(eval_on, "test", channels)
+        arrays = get_split_arrays(eval_on, "test", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
         X_eval = build_feature_matrix(arrays["signals"])
         y_true = arrays["labels"]
         y_pred = estimator.predict(X_eval)
