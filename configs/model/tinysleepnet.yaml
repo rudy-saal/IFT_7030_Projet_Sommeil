@@ -1,0 +1,10 @@
+family: torch_sequential  # entraîné/évalué par scripts/12_train_tinysleepnet.py, pas run_experiment.py (voir src/sleep_rem/models/tinysleepnet.py)
+registry_name: tinysleepnet
+params:
+  lr: 1.0e-4  # pas "1e-4", PyYAML le lirait comme une chaîne (voir attnsleep.yaml)
+  seq_length: 20   # nombre d'époques consécutives par séquence (10 min de contexte), valeur du papier original
+  batch_size: 15   # nombre de nuits traitées EN PARALLÈLE par pas d'entraînement (pas un nombre d'époques, voir minibatching)
+  n_epochs: 60     # réduit depuis 200 (papier original), budget de calcul, voir tinysleepnet.py pour la justification
+  patience: 15     # arrêt anticipé après N époques sans amélioration (échelle réduite proportionnellement depuis 50/200)
+  l2_weight_decay: 1.0e-3  # appliqué SEULEMENT aux noyaux de convolution du CNN, voir TinySleepNetCNN.l2_penalized_params
+  clip_grad_norm: 5.0

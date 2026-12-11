@@ -62,6 +62,7 @@ en suivant exactement le même patron que "attnsleep" ci-dessous, par exemple :
 from sleep_rem.models.attnsleep.model import make_attnsleep
 from sleep_rem.models.cnn1d import make_cnn1d
 from sleep_rem.models.classical import make_logreg, make_random_forest
+from sleep_rem.models.tinysleepnet import make_tinysleepnet
 from sleep_rem.models.xgboost_model import make_xgboost
 
 REGISTRY: dict = {
@@ -69,6 +70,11 @@ REGISTRY: dict = {
     "cnn1d": make_cnn1d,
     "classical_lr": make_logreg,
     "classical_rf": make_random_forest,
-    "xgboost": make_xgboost
+    "xgboost": make_xgboost,
+    # TinySleepNet: voir src/sleep_rem/models/tinysleepnet.py, SEUL modèle du
+    # registre dont le contrat forward() diffère (séquences avec état caché
+    # persistant, pas un batch plat d'époques indépendantes), entraîné/évalué
+    # via scripts/12_train_tinysleepnet.py, PAS run_experiment.py.
+    "tinysleepnet": make_tinysleepnet,
 }
 
