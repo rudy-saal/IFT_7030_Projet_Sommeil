@@ -7,10 +7,24 @@ On n'a jamais vraiment vérifié si 30 min est une décision robuste ou arbitrai
 Ce script ré-entraîne sur 2 variantes qui encadrent ce défaut (15 minutes et 60 minutes) et
 compare à la ligne déjà officielle (30 min) de results/comparison_table.csv.
 
-Portée (décidée en équipe): Les 5 modèles, avec canal `eeg_eog` seulement (pas les
-3 configs de canaux, pour limiter le coût GPU).
+Portée (décidée en équipe): Les 7 modèles du projet, avec canal `eeg_eog` seulement
+(pas les 3 configs de canaux, pour limiter le coût GPU).
+TinySleepNet/Mamba, ajoutés après cette décision initiale, ont été inclus par la suite (toujours dans
+le même esprit: limiter le cout GPU au strict nécessaire pour répondre à la question posée, pas une grille complète).
 ST est hors scope: On n'évalue que sur SC-test (car la question posée est
 "est-ce que le trim change nos résultats", pas "est-ce que ça change la généralisation").
+
+TinySleepNet et Mamba ont un contrat `forward()` différent des 5 autres modèles
+(voir leurs modules respectifs) et ne passent donc PAS par
+`run_experiment.train_or_load_model()`/`evaluate()`, ils réutilisent les
+fonctions dédiées de scripts/12_train_tinysleepnet.py/scripts/13_train_mamba_sleep.py
+(généralisées pour accepter `cache_dir` en plus de
+`train_on`/`runs_dir`/`channel_stats_path`/`recordings_df`, voir
+`run_training_and_eval_tinysleepnet()`/`run_training_and_eval_mamba()` plus bas)
+
+Mamba nécessite `mamba_ssm` (Linux/WSL2 uniquement, voir le docstring de
+scripts/13_train_mamba_sleep.py) : si absent (ex. lancé depuis Windows), ce
+script saute Mamba avec un message clair, les 6 autres modèles restent couverts.
 
 Pour chaque buffer_min dans {15, 60}, voici les étapes suivies:
   1. On construit une cache ALTERNATIF de toutes les nuits SC
@@ -40,6 +54,7 @@ Utilisation (depuis la racine du projet, avec le venv actif) :
 """
 
 import argparse
+import importlib
 import sys
 from pathlib import Path
 
@@ -57,6 +72,11 @@ import run_experiment
 from sleep_rem.data.composition import load_recordings_index  # noqa: E402
 from sleep_rem.data.edf_loader import load_raw_and_annotations, segment_epochs, trim_wake_buffer  # noqa: E402
 
+# Modules numérotés -> importlib.import_module() (voir scripts/09_sc_plus_st_experiment.py
+# pour le même patron et son explication)
+tsn = importlib.import_module("12_train_tinysleepnet")
+mamba_script = importlib.import_module("13_train_mamba_sleep")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 RESULTS_DIR = REPO_ROOT / "results"
@@ -65,7 +85,19 @@ OUT_PATH = RESULTS_DIR / "wake_trim_sensitivity.csv"
 
 CHANNELS = "eeg_eog"
 BASELINE_BUFFER_MIN = 30
-MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
+
+
+def mamba_available() -> bool:
+    """
+    mamba_ssm (Linux/WSL2 uniquement, voir scripts/13_train_mamba_sleep.py)
+    """
+    try:
+        import mamba_ssm  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
 
 METRIC_COLUMNS = ["macro_f1", "rem_precision", "rem_recall", "rem_f1", "kappa", "accuracy"]
 
@@ -134,6 +166,22 @@ def run_training_and_eval(model_name: str, device: str, cache_dir: Path, channel
     return metrics
 
 
+def run_training_and_eval_tinysleepnet(device: str, cache_dir: Path, channel_stats_path: Path, runs_dir: Path, force_train: bool) -> dict:
+    model = tsn.train_tinysleepnet(
+        CHANNELS, device, force=force_train, train_on="sc",
+        runs_dir=runs_dir, cache_dir=cache_dir, channel_stats_path=channel_stats_path,
+    )
+    return tsn.evaluate_tinysleepnet(model, CHANNELS, "sc", device, cache_dir=cache_dir, channel_stats_path=channel_stats_path)
+
+
+def run_training_and_eval_mamba(device: str, cache_dir: Path, channel_stats_path: Path, runs_dir: Path, force_train: bool) -> dict:
+    model = mamba_script.train_mamba(
+        CHANNELS, device, force=force_train, train_on="sc",
+        runs_dir=runs_dir, cache_dir=cache_dir, channel_stats_path=channel_stats_path,
+    )
+    return mamba_script.evaluate_mamba(model, CHANNELS, "sc", device, cache_dir=cache_dir, channel_stats_path=channel_stats_path)
+
+
 def load_baseline_rows(models: list[str]) -> list[dict]:
     """
     On recopie la ligne buffer_min=30 (déjà officielle de nos résultats initiaux) depuis comparison_table.csv,
@@ -175,8 +223,17 @@ def main() -> None:
         build_alt_channel_stats(recordings, cache_dir, channel_stats_path, force=args.force_cache)
 
         for model_name in models:
+            if model_name == "mamba" and not mamba_available():
+                print(f"\n--- mamba / buffer={buffer_min}min --- SAUTÉ (mamba_ssm non installé - relancer ce script depuis WSL2, voir scripts/13_train_mamba_sleep.py)")
+                continue
+
             print(f"\n--- {model_name} / buffer={buffer_min}min ---")
-            metrics = run_training_and_eval(model_name, args.device, cache_dir, channel_stats_path, runs_dir, args.force_train)
+            if model_name == "tinysleepnet":
+                metrics = run_training_and_eval_tinysleepnet(args.device, cache_dir, channel_stats_path, runs_dir, args.force_train)
+            elif model_name == "mamba":
+                metrics = run_training_and_eval_mamba(args.device, cache_dir, channel_stats_path, runs_dir, args.force_train)
+            else:
+                metrics = run_training_and_eval(model_name, args.device, cache_dir, channel_stats_path, runs_dir, args.force_train)
             print(f"  macro_f1={metrics['macro_f1']:.4f}  kappa={metrics['kappa']:.4f}")
             results.append({"model": model_name, "channels": CHANNELS, "buffer_min": buffer_min, **{col: metrics[col] for col in METRIC_COLUMNS}})
 
