@@ -54,7 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_experiment  # noqa: E402
 
 from sleep_rem.config import CHANNEL_CONFIGS  # noqa: E402
-from sleep_rem.data.composition import DEFAULT_CHANNEL_STATS_PATH, get_split_arrays  # noqa: E402
+from sleep_rem.data.composition import DEFAULT_CACHE_DIR, DEFAULT_CHANNEL_STATS_PATH, get_split_arrays  # noqa: E402
 from sleep_rem.evaluation.metrics import compute_metrics  # noqa: E402
 from sleep_rem.models.mamba_sleep import make_mamba_sleep  # noqa: E402
 
@@ -164,15 +164,17 @@ def train_mamba(
     force: bool = False,
     train_on: str = TRAIN_ON,
     runs_dir: Path = run_experiment.RUNS_DIR,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
     channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
     recordings_df=None,
 ):
     """
-    `train_on`/`runs_dir`/`channel_stats_path`/`recordings_df`: mêmes surcharges
-    que run_experiment.py::train_or_load_model()/scripts/12_train_tinysleepnet.py::train_tinysleepnet(),
+    `train_on`/`runs_dir`/`cache_dir`/`channel_stats_path`/`recordings_df`: mêmes
+    surcharges que run_experiment.py::train_or_load_model()/scripts/12_train_tinysleepnet.py::train_tinysleepnet(),
     défauts inchangés -> aucun impact sur main() ci-dessous.
     Permet de réutiliser ce script pour l'entraînement combiné SC+ST
-    (voir le script scripts/09_sc_plus_st_experiment.py)
+    (voir scripts/09_sc_plus_st_experiment.py) et l'analyse de sensibilité du
+    trim de Wake (voir scripts/08_wake_trim_sensitivity.py)
     """
     config = run_experiment.load_model_config(MODEL_NAME)["params"]
     in_channels = len(CHANNEL_CONFIGS[channels])
@@ -197,8 +199,8 @@ def train_mamba(
 
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    train_arrays = get_split_arrays(train_on, "train", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
-    val_arrays = get_split_arrays(train_on, "val", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
+    train_arrays = get_split_arrays(train_on, "train", channels, recordings_df=recordings_df, cache_dir=cache_dir, channel_stats_path=channel_stats_path)
+    val_arrays = get_split_arrays(train_on, "val", channels, recordings_df=recordings_df, cache_dir=cache_dir, channel_stats_path=channel_stats_path)
     train_records = group_by_record(train_arrays)
     val_records = group_by_record(val_arrays)
 
@@ -266,10 +268,11 @@ def evaluate_mamba(
     channels: str,
     eval_on: str,
     device: str,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
     channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
     recordings_df=None,
 ) -> dict:
-    arrays = get_split_arrays(eval_on, "test", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
+    arrays = get_split_arrays(eval_on, "test", channels, recordings_df=recordings_df, cache_dir=cache_dir, channel_stats_path=channel_stats_path)
     records = group_by_record(arrays)
     return run_epoch(model, records, device, class_weights=None, clip_grad_norm=0.0, optimizer=None)
 
