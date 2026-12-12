@@ -1,5 +1,5 @@
 """
-Fait l'évaluation de nos 5 modèles officiels (entraînés sur SC, canal
+Fait l'évaluation de nos 7 modèles officiels (entraînés sur SC, canal
 eeg_eog) sur le dataset alternatif partiel DCSM, un dataset EXTERNE à Sleep-EDF
 (centre clinique différent, montage différent, population clinique diverse plutôt que des sujets sains comme
 SC/ST, voir src/sleep_rem/data/dcsm_loader.py pour tout le contexte)
@@ -24,10 +24,24 @@ Prérequis: S'assurer d'avoir déjà téléchargé un sous-ensemble DCSM via
 
 Produit `results/dcsm_generalization.csv`.
 
+TinySleepNet et Mamba ont un contrat `forward()` différent des 5 autres
+modèles (voir leurs modules respectifs) et ne passent donc PAS par
+`run_experiment.train_or_load_model()`/`evaluate_on_dcsm()`, ils ont besoin
+d'une liste de (signals, labels) PAR SUJET plutôt que d'un tableau plat
+concaténé (voir `load_dcsm_records_list()`), réutilisent les fonctions
+dédiées de scripts/12_train_tinysleepnet.py/scripts/13_train_mamba_sleep.py
+pour charger le checkpoint officiel SC (aucun réentraînement) et faire
+l'inférence.
+Mamba nécessite `mamba_ssm` (Linux/WSL2 uniquement, voir le
+docstring de scripts/13_train_mamba_sleep.py): Si absent (par exemple si lancé depuis
+Windows), ce script saute Mamba avec un message clair, les 6 autres modèles
+restent couverts
+
 Utilisation (depuis la racine du projet, avec le venv actif):
     python scripts/11_evaluate_on_dcsm.py
 """
 
+import importlib
 import sys
 from pathlib import Path
 
@@ -47,13 +61,30 @@ from sleep_rem.data.dcsm_loader import load_dcsm_record  # noqa: E402
 from sleep_rem.data.normalization import load_channel_stats, normalize_signals  # noqa: E402
 from sleep_rem.evaluation.metrics import compute_metrics  # noqa: E402
 
+# Modules numérotés -> importlib.import_module() (voir scripts/09_sc_plus_st_experiment.py
+# pour le même patron et son explication)
+tsn = importlib.import_module("12_train_tinysleepnet")
+mamba_script = importlib.import_module("13_train_mamba_sleep")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DCSM_RAW_DIR = REPO_ROOT / "data" / "raw_dcsm"
 OUT_PATH = REPO_ROOT / "results" / "dcsm_generalization.csv"
 
 CHANNELS = "eeg_eog"
-MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
 METRIC_COLUMNS = ["macro_f1", "rem_precision", "rem_recall", "rem_f1", "kappa", "accuracy"]
+
+
+def mamba_available() -> bool:
+    """
+    mamba_ssm (Linux/WSL2 uniquement, voir scripts/13_train_mamba_sleep.py)
+    """
+    try:
+        import mamba_ssm  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
 
 
 def load_dcsm_arrays() -> dict:
@@ -84,6 +115,51 @@ def load_dcsm_arrays() -> dict:
     return {"signals": signals, "labels": labels, "n_subjects": len(subject_dirs)}
 
 
+def load_dcsm_records_list() -> list[tuple[np.ndarray, np.ndarray]]:
+    """
+    Comme load_dcsm_arrays(), mais retourne une liste de (signals, labels) PAR
+    SUJET (pas un tableau plat concaténé), le format attendu par les
+    run_epoch() de scripts/12_train_tinysleepnet.py/scripts/13_train_mamba_sleep.py
+    (regroupement par "nuit", DCSM n'a qu'une nuit par sujet).
+    Chaque sujet est normalisé avec les STATS OFFICIELLES SC-train (même protocole zero-shot que
+    load_dcsm_arrays(), voir la docstring du module)
+    """
+    subject_dirs = sorted(p for p in DCSM_RAW_DIR.iterdir() if p.is_dir())
+    if not subject_dirs:
+        raise FileNotFoundError(f"Aucun sujet trouvé dans {DCSM_RAW_DIR} - lancer scripts/10_fetch_dcsm_subset.py d'abord.")
+
+    stats = load_channel_stats(DEFAULT_CHANNEL_STATS_PATH)
+    channel_indices = CHANNEL_CONFIGS[CHANNELS]
+
+    records = []
+    for subject_dir in subject_dirs:
+        epochs = load_dcsm_record(subject_dir)
+        signals = normalize_signals(epochs["signals"], stats, channel_indices)
+        records.append((signals, epochs["labels_bin"]))
+    return records
+
+
+def evaluate_tinysleepnet_on_dcsm(device: str, records: list[tuple[np.ndarray, np.ndarray]]) -> dict:
+    """
+    Charge le checkpoint officiel SC (aucun réentraînement) et l'évalue sur DCSM
+    """
+    model = tsn.train_tinysleepnet(CHANNELS, device, force=False)
+    config = tsn.load_config()
+    in_channels = len(CHANNEL_CONFIGS[CHANNELS])
+    return tsn.run_epoch(
+        model, records, device, config["batch_size"], config["seq_length"], in_channels,
+        class_weights=None, l2_weight_decay=0.0, clip_grad_norm=0.0, optimizer=None,
+    )
+
+
+def evaluate_mamba_on_dcsm(device: str, records: list[tuple[np.ndarray, np.ndarray]]) -> dict:
+    """
+    Charge le checkpoint officiel SC (aucun réentraînement) et l'évalue sur DCSM
+    """
+    model = mamba_script.train_mamba(CHANNELS, device, force=False)
+    return mamba_script.run_epoch(model, records, device, class_weights=None, clip_grad_norm=0.0, optimizer=None)
+
+
 def evaluate_on_dcsm(estimator, family: str, device: str, arrays: dict) -> dict:
     """
     Meme logique de prédiction que run_experiment.py::evaluate(), mais sur les
@@ -111,12 +187,23 @@ def main() -> None:
     print(f"Device : {device}")
 
     arrays = load_dcsm_arrays()
+    dcsm_records = None  # construit à la demande seulement (tinysleepnet/mamba), voir plus bas
 
     results = []
     for model_name in MODEL_ORDER:
+        if model_name == "mamba" and not mamba_available():
+            print("\n=== mamba === SAUTÉ (mamba_ssm non installé - relancer ce script depuis WSL2, voir scripts/13_train_mamba_sleep.py)")
+            continue
+
         print(f"\n=== {model_name} ===")
-        estimator, family, _ = run_experiment.train_or_load_model(model_name, CHANNELS, "sc", device, force=False)
-        metrics = evaluate_on_dcsm(estimator, family, device, arrays)
+        if model_name in ("tinysleepnet", "mamba"):
+            if dcsm_records is None:
+                dcsm_records = load_dcsm_records_list()
+            metrics = evaluate_tinysleepnet_on_dcsm(device, dcsm_records) if model_name == "tinysleepnet" else evaluate_mamba_on_dcsm(device, dcsm_records)
+        else:
+            estimator, family, _ = run_experiment.train_or_load_model(model_name, CHANNELS, "sc", device, force=False)
+            metrics = evaluate_on_dcsm(estimator, family, device, arrays)
+
         print(f"  macro_f1={metrics['macro_f1']:.4f}  kappa={metrics['kappa']:.4f}  rem_recall={metrics['rem_recall']:.4f}")
         results.append({
             "model": model_name, "channels": CHANNELS, "train_on": "sc", "eval_on": "dcsm",

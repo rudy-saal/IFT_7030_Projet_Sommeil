@@ -40,11 +40,27 @@ modification du pipeline officiel), ce script :
      sur SC-train seul, pour rester cohérent avec les données réellement vues lors de
      l'entraînement.
 
-  4. Entraîne un nouveau modèle dit "combiné" par famille (5 modèles, canal eeg_eog
-     uniquement), dans un répertoire de checkpoints séparé (`results/runs_sc_plus_st/`),
-     et le compare au modèle OFFICIEL déjà entraîné sur SC seul (`results/runs/`,
-     aucun réentraînement nécessaire pour celui-ci), les deux évalués sur EXACTEMENT les mêmes 11 sujets ST tenus à
-     l'écart, pour une comparaison apples-to-apples.
+  4. Entraîne un nouveau modèle dit "combiné" par famille (les 7 modèles du
+     projet, canal eeg_eog uniquement), dans un répertoire de checkpoints
+     séparé (`results/runs_sc_plus_st/`), et le compare au modèle OFFICIEL
+     déjà entraîné sur SC seul (`results/runs/`, aucun réentraînement
+     nécessaire pour celui-ci), les deux évalués sur EXACTEMENT les mêmes 11
+     sujets ST tenus à l'écart, pour une comparaison apples-to-apples.
+
+     TinySleepNet et Mamba ont un contrat `forward()` différent (voir leurs
+     modules respectifs) et ne passent donc PAS par
+     `run_experiment.train_or_load_model()`/`evaluate()` comme les 5 autres
+     modèles - ils réutilisent directement les fonctions dédiées de
+     `scripts/12_train_tinysleepnet.py`/`scripts/13_train_mamba_sleep.py`
+     (voir `run_for_model_tinysleepnet()`/`run_for_model_mamba()` plus bas),
+     généralisées pour accepter les mêmes surcharges
+     `train_on`/`runs_dir`/`channel_stats_path`/`recordings_df` que
+     `run_experiment.py`
+
+     Mamba nécessite `mamba_ssm` (Linux/WSL2 uniquement, voir le docstring de
+     scripts/13_train_mamba_sleep.py): Si absent (ex. lancé depuis Windows),
+     ce script saute Mamba avec un message clair plutôt que de planter,
+     les 6 autres modèles restent couverts
 
 Ne modifie JAMAIS `data/metadata/recordings.parquet` sur disque, ni
 `configs/data/sc_plus_st.yaml`.
@@ -57,6 +73,7 @@ Usage (depuis la racine du projet, avec le venv actif):
     python scripts/09_sc_plus_st_experiment.py
 """
 
+import importlib
 import sys
 from pathlib import Path
 
@@ -71,6 +88,23 @@ import run_experiment  # noqa: E402
 from sleep_rem.data.composition import load_epochs_for_records, load_recordings_index  # noqa: E402
 from sleep_rem.data.normalization import compute_channel_stats, save_channel_stats  # noqa: E402
 
+# Modules numérotés -> pas des identifiants Python valides pour `import ... as`,
+# importlib.import_module() avec le nom en chaîne fonctionne très bien (testé),
+# voir le docstring du module pour pourquoi ces 2 modèles ont besoin de leurs
+# propres fonctions d'entraînement/évaluation plutôt que run_experiment.py
+tsn = importlib.import_module("12_train_tinysleepnet")
+mamba_script = importlib.import_module("13_train_mamba_sleep")
+
+
+def mamba_available() -> bool:
+    """mamba_ssm (Linux/WSL2 uniquement, voir scripts/13_train_mamba_sleep.py)"""
+    try:
+        import mamba_ssm  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 RESULTS_DIR = REPO_ROOT / "results"
@@ -81,7 +115,7 @@ COMBINED_CHANNEL_STATS_PATH = DATA_DIR / "metadata" / "channel_stats_sc_plus_st.
 COMBINED_RUNS_DIR = RESULTS_DIR / "runs_sc_plus_st"
 
 CHANNELS = "eeg_eog"
-MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
 METRIC_COLUMNS = ["macro_f1", "rem_precision", "rem_recall", "rem_f1", "kappa", "accuracy"]
 
 
@@ -168,6 +202,69 @@ def run_for_model(model_name: str, device: str, modified_recordings: pd.DataFram
     return rows
 
 
+def run_for_model_tinysleepnet(device: str, modified_recordings: pd.DataFrame) -> list[dict]:
+    """
+    Même logique que run_for_model(), mais via les fonctions dédiées du script
+    scripts/12_train_tinysleepnet.py (contrat forward() différent, pas
+    compatible avec run_experiment.train_or_load_model()/evaluate(), voir
+    docstring du module)
+    """
+    model_name = tsn.MODEL_NAME
+    rows = []
+
+    baseline_model = tsn.train_tinysleepnet(CHANNELS, device, force=False)
+    rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc", "eval_on": "sc", **load_baseline_sc_row(model_name)})
+
+    for eval_on, label in [("st_placebo", "st_placebo_heldout"), ("st_temazepam", "st_temazepam_heldout")]:
+        metrics = tsn.evaluate_tinysleepnet(baseline_model, CHANNELS, eval_on, device, recordings_df=modified_recordings)
+        rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc", "eval_on": label, **{c: metrics[c] for c in METRIC_COLUMNS}})
+
+    combined_model = tsn.train_tinysleepnet(
+        CHANNELS, device, force=False, train_on="sc_plus_st",
+        runs_dir=COMBINED_RUNS_DIR, channel_stats_path=COMBINED_CHANNEL_STATS_PATH, recordings_df=modified_recordings,
+    )
+
+    for eval_on, label in [("sc", "sc"), ("st_placebo", "st_placebo_heldout"), ("st_temazepam", "st_temazepam_heldout")]:
+        metrics = tsn.evaluate_tinysleepnet(
+            combined_model, CHANNELS, eval_on, device,
+            channel_stats_path=COMBINED_CHANNEL_STATS_PATH, recordings_df=modified_recordings,
+        )
+        rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc_plus_st", "eval_on": label, **{c: metrics[c] for c in METRIC_COLUMNS}})
+
+    return rows
+
+
+def run_for_model_mamba(device: str, modified_recordings: pd.DataFrame) -> list[dict]:
+    """
+    Même logique que run_for_model_tinysleepnet(), via scripts/13_train_mamba_sleep.py
+    Appelant responsable de vérifier mamba_available() avant d'appeler cette fonction
+    (voir main())
+    """
+    model_name = mamba_script.MODEL_NAME
+    rows = []
+
+    baseline_model = mamba_script.train_mamba(CHANNELS, device, force=False)
+    rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc", "eval_on": "sc", **load_baseline_sc_row(model_name)})
+
+    for eval_on, label in [("st_placebo", "st_placebo_heldout"), ("st_temazepam", "st_temazepam_heldout")]:
+        metrics = mamba_script.evaluate_mamba(baseline_model, CHANNELS, eval_on, device, recordings_df=modified_recordings)
+        rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc", "eval_on": label, **{c: metrics[c] for c in METRIC_COLUMNS}})
+
+    combined_model = mamba_script.train_mamba(
+        CHANNELS, device, force=False, train_on="sc_plus_st",
+        runs_dir=COMBINED_RUNS_DIR, channel_stats_path=COMBINED_CHANNEL_STATS_PATH, recordings_df=modified_recordings,
+    )
+
+    for eval_on, label in [("sc", "sc"), ("st_placebo", "st_placebo_heldout"), ("st_temazepam", "st_temazepam_heldout")]:
+        metrics = mamba_script.evaluate_mamba(
+            combined_model, CHANNELS, eval_on, device,
+            channel_stats_path=COMBINED_CHANNEL_STATS_PATH, recordings_df=modified_recordings,
+        )
+        rows.append({"model": model_name, "channels": CHANNELS, "train_on": "sc_plus_st", "eval_on": label, **{c: metrics[c] for c in METRIC_COLUMNS}})
+
+    return rows
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device : {device}")
@@ -182,8 +279,17 @@ def main() -> None:
 
     results = []
     for model_name in MODEL_ORDER:
+        if model_name == "mamba" and not mamba_available():
+            print("\n=== mamba === SAUTÉ (mamba_ssm non installé - relancer ce script depuis WSL2, voir scripts/13_train_mamba_sleep.py)")
+            continue
+
         print(f"\n=== {model_name} ===")
-        results.extend(run_for_model(model_name, device, modified_recordings))
+        if model_name == "tinysleepnet":
+            results.extend(run_for_model_tinysleepnet(device, modified_recordings))
+        elif model_name == "mamba":
+            results.extend(run_for_model_mamba(device, modified_recordings))
+        else:
+            results.extend(run_for_model(model_name, device, modified_recordings))
 
     table = pd.DataFrame(results).sort_values(by=["model", "train_on", "eval_on"], ignore_index=True)
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
