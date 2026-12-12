@@ -71,12 +71,11 @@ GRIDLINE = "#e1e0d9"
 # couvrent qu'une partie de la grille, canal eeg_eog seulement, pour les 5
 # premiers modèles uniquement, voir fig5/fig6 plus bas).
 MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
-# Les 5 modèles couverts par l'analyse de sensibilité du trim de Wake
-# (scripts/08_wake_trim_sensitivity.py), une expérience PONCTUELLE jamais
-# ré-exécutée pour tinysleepnet/mamba (ajoutés après coup), voir
-# make_figure_4_wake_trim_sensitivity() plus bas, NE PAS étendre cette
-# constante-ci sans relancer scripts/08 pour les 2 nouveaux modèles
-WAKE_TRIM_MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+# Les 7 modèles du projet, tous couverts par l'analyse de sensibilité du trim
+# de Wake (scripts/08_wake_trim_sensitivity.py) - tinysleepnet/mamba (ajoutés
+# après la décision initiale de scope) ont été inclus par la suite, voir
+# make_figure_4_wake_trim_sensitivity() plus bas
+WAKE_TRIM_MODEL_ORDER = MODEL_ORDER
 # Les 7 modèles du projet, tous couverts par l'entraînement combiné SC+ST
 # (scripts/09_sc_plus_st_experiment.py) et la généralisation externe DCSM
 # (scripts/11_evaluate_on_dcsm.py), voir fig5/fig6 plus bas.
@@ -412,9 +411,9 @@ def make_figure_4_wake_trim_sensitivity(wake_table: pd.DataFrame, lang: dict, ou
     Macro-F1 sur SC-test, canal eeg_eog uniquement (seule config testée,
     voir scripts/08_wake_trim_sensitivity.py), pour 3 durées de buffer de Wake (15/30/60 min), un groupe par modèle.
 
-    WAKE_TRIM_MODEL_ORDER (pas MODEL_ORDER): cette analyse a été faite AVANT
-    l'ajout de tinysleepnet/mamba, jamais ré-exécutée pour eux,
-    wake_trim_sensitivity.csv ne couvre que les 5 modèles d'origine car c'est un expérience ponctuelle pour le moment
+    WAKE_TRIM_MODEL_ORDER (actuellement = MODEL_ORDER, les 7 modèles du projet,
+    voir scripts/08_wake_trim_sensitivity.py, une constante séparée, par souci
+    de clarté sur la provenance des données plutôt que par nécessité technique)
     """
     matrix = _pivot_macro_f1(wake_table, "model", WAKE_TRIM_MODEL_ORDER, "buffer_min", BUFFER_MIN_ORDER)
 
