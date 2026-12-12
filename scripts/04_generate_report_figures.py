@@ -70,7 +70,7 @@ GRIDLINE = "#e1e0d9"
 # dans MODEL_ORDER plutôt que traité à part comme sc_plus_st/DCSM (qui eux ne
 # couvrent qu'une partie de la grille, canal eeg_eog seulement, pour les 5
 # premiers modèles uniquement, voir fig5/fig6 plus bas).
-MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet"]
+MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
 # Les 5 modèles couverts par l'expérience sc_plus_st (scripts/09_sc_plus_st_experiment.py),
 # (TODO) tinysleepnet n'en fait PAS encore partie (ajouté après coup, jamais ré-exécuté pour cette analyse).
 SC_PLUS_ST_MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
@@ -92,6 +92,7 @@ LABELS = {
             "cnn1d": "CNN1D",
             "attnsleep": "AttnSleep",
             "tinysleepnet": "TinySleepNet",
+            "mamba": "Mamba",
         },
         "channel": {"eeg_only": "EEG seul", "eog_only": "EOG seul", "eeg_eog": "EEG+EOG"},
         "eval": {"sc": "SC-test", "st_placebo": "ST-placebo", "st_temazepam": "ST-temazépam"},
@@ -131,6 +132,7 @@ LABELS = {
             "cnn1d": "CNN1D",
             "attnsleep": "AttnSleep",
             "tinysleepnet": "TinySleepNet",
+            "mamba": "Mamba",
         },
         "channel": {"eeg_only": "EEG only", "eog_only": "EOG only", "eeg_eog": "EEG+EOG"},
         "eval": {"sc": "SC-test", "st_placebo": "ST-placebo", "st_temazepam": "ST-temazepam"},
