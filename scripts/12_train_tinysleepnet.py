@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_experiment  # noqa: E402
 
 from sleep_rem.config import CHANNEL_CONFIGS  # noqa: E402
-from sleep_rem.data.composition import get_split_arrays  # noqa: E402
+from sleep_rem.data.composition import DEFAULT_CHANNEL_STATS_PATH, get_split_arrays  # noqa: E402
 from sleep_rem.evaluation.metrics import compute_metrics  # noqa: E402
 from sleep_rem.models.registry import REGISTRY  # noqa: E402
 
@@ -190,11 +190,27 @@ def run_epoch(
     return metrics
 
 
-def train_tinysleepnet(channels: str, device: str, force: bool = False):
+def train_tinysleepnet(
+    channels: str,
+    device: str,
+    force: bool = False,
+    train_on: str = TRAIN_ON,
+    runs_dir: Path = run_experiment.RUNS_DIR,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df=None,
+):
+    """
+    `train_on`/`runs_dir`/`channel_stats_path`/`recordings_df`: mêmes surcharges
+    que run_experiment.py::train_or_load_model(), défauts inchangés -> aucun
+    impact sur les appels existants (ex. main() ci-dessous).
+    Permet de réutiliser ce script pour l'entraînement combiné SC+ST
+    (voir le script scripts/09_sc_plus_st_experiment.py)
+    sans dupliquer toute la logique d'entraînement.
+    """
     config = load_config()
     in_channels = len(CHANNEL_CONFIGS[channels])
 
-    ckpt_dir = run_experiment.checkpoint_dir_for(MODEL_NAME, channels, TRAIN_ON)
+    ckpt_dir = run_experiment.checkpoint_dir_for(MODEL_NAME, channels, train_on, runs_dir=runs_dir)
     weights_path = ckpt_dir / "model.pt"
 
     model = REGISTRY[MODEL_NAME](in_channels).to(device)
@@ -204,11 +220,11 @@ def train_tinysleepnet(channels: str, device: str, force: bool = False):
         model.load_state_dict(torch.load(weights_path, map_location=device))
         return model
 
-    print(f"Pas de checkpoint pour {MODEL_NAME}/{channels}/{TRAIN_ON} - entraînement...")
+    print(f"Pas de checkpoint pour {MODEL_NAME}/{channels}/{train_on} - entraînement...")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    train_arrays = get_split_arrays(TRAIN_ON, "train", channels)
-    val_arrays = get_split_arrays(TRAIN_ON, "val", channels)
+    train_arrays = get_split_arrays(train_on, "train", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
+    val_arrays = get_split_arrays(train_on, "val", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
     train_records = group_by_record(train_arrays)
     val_records = group_by_record(val_arrays)
 
@@ -255,7 +271,7 @@ def train_tinysleepnet(channels: str, device: str, force: bool = False):
     torch.save(model.state_dict(), weights_path)
 
     with open(ckpt_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump({"model": MODEL_NAME, "channels": channels, "train_on": TRAIN_ON, **config}, f, indent=2)
+        json.dump({"model": MODEL_NAME, "channels": channels, "train_on": train_on, **config}, f, indent=2)
     with open(ckpt_dir / "selection.json", "w", encoding="utf-8") as f:
         json.dump({"selection_split": "val", "selection_metric": "macro_f1", "best_epoch": best_epoch, "best_val_macro_f1": best_val_macro_f1}, f, indent=2)
 
@@ -263,10 +279,17 @@ def train_tinysleepnet(channels: str, device: str, force: bool = False):
     return model
 
 
-def evaluate_tinysleepnet(model, channels: str, eval_on: str, device: str) -> dict:
+def evaluate_tinysleepnet(
+    model,
+    channels: str,
+    eval_on: str,
+    device: str,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df=None,
+) -> dict:
     config = load_config()
     in_channels = len(CHANNEL_CONFIGS[channels])
-    arrays = get_split_arrays(eval_on, "test", channels)
+    arrays = get_split_arrays(eval_on, "test", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
     records = group_by_record(arrays)
     metrics = run_epoch(
         model, records, device, config["batch_size"], config["seq_length"], in_channels,

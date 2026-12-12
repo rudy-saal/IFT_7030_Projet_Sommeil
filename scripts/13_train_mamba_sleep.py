@@ -54,7 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_experiment  # noqa: E402
 
 from sleep_rem.config import CHANNEL_CONFIGS  # noqa: E402
-from sleep_rem.data.composition import get_split_arrays  # noqa: E402
+from sleep_rem.data.composition import DEFAULT_CHANNEL_STATS_PATH, get_split_arrays  # noqa: E402
 from sleep_rem.evaluation.metrics import compute_metrics  # noqa: E402
 from sleep_rem.models.mamba_sleep import make_mamba_sleep  # noqa: E402
 
@@ -103,6 +103,23 @@ def run_one_night(
         loss = torch.nn.functional.cross_entropy(logits, y, weight=class_weights)
 
         if is_training:
+            if not torch.isfinite(loss):
+                # Instabilité numérique ponctuelle déjà observée avec Mamba (voir
+                # docstring du module: une instabilité tardive, "époque 51+", avait
+                # été vue sur l'entraînement SC seul). Ici, une nuit précise du jeu
+                # SC+ST combiné produit un loss NaN dès l'époque 1.
+                # `clip_grad_norm_` ne protège PAS contre un gradient DÉJÀ NaN (la
+                # norme d'un tenseur NaN est NaN, donc rien n'est mis à l'échelle),
+                # sans cette garde, le `.step()` suivant corromprait DÉFINITIVEMENT
+                # tous les poids du modèle (confirmé empiriquement: toutes les
+                # époques après la 1ère restaient bloquées à un macro-F1 dégénéré
+                # constant).
+                # On ignore donc cette nuit pour la mise à jour des poids
+                # (pas de `.backward()`/`.step()`), sans compter sa perte dans la
+                # moyenne de l'époque (voir run_epoch())
+                optimizer.zero_grad()
+                y_pred = logits.argmax(dim=-1).detach().cpu().numpy()
+                return None, labels_np, y_pred
             optimizer.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), clip_grad_norm)
@@ -120,25 +137,47 @@ def run_epoch(
     Une "époque d'entraînement" (au sens ML, pas une époque de sommeil de
     30s) = une passe sur TOUTES les nuits de `records`, une nuit à la fois
     """
-    total_loss = 0.0
+    total_loss, n_losses = 0.0, 0
     all_trues, all_preds = [], []
 
     for signals_np, labels_np in records:
         loss, y_true, y_pred = run_one_night(model, signals_np, labels_np, device, class_weights, clip_grad_norm, optimizer)
-        total_loss += loss
+        # `loss is None`: Nuit numériquement instable ignorée pour la mise à
+        # jour des poids (voir run_one_night()), on ne compte pas non plus sa
+        # perte dans la moyenne, mais ses prédictions restent dans les métriques
+        # (le modèle PRODUIT bien une sortie pour cette nuit, juste pas fiable
+        # cette époque-là)
+        if loss is not None:
+            total_loss += loss
+            n_losses += 1
         all_trues.append(y_true)
         all_preds.append(y_pred)
 
     metrics = compute_metrics(np.concatenate(all_trues), np.concatenate(all_preds))
-    metrics["loss"] = total_loss / len(records)
+    metrics["loss"] = total_loss / n_losses if n_losses > 0 else float("nan")
     return metrics
 
 
-def train_mamba(channels: str, device: str, force: bool = False):
+def train_mamba(
+    channels: str,
+    device: str,
+    force: bool = False,
+    train_on: str = TRAIN_ON,
+    runs_dir: Path = run_experiment.RUNS_DIR,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df=None,
+):
+    """
+    `train_on`/`runs_dir`/`channel_stats_path`/`recordings_df`: mêmes surcharges
+    que run_experiment.py::train_or_load_model()/scripts/12_train_tinysleepnet.py::train_tinysleepnet(),
+    défauts inchangés -> aucun impact sur main() ci-dessous.
+    Permet de réutiliser ce script pour l'entraînement combiné SC+ST
+    (voir le script scripts/09_sc_plus_st_experiment.py)
+    """
     config = run_experiment.load_model_config(MODEL_NAME)["params"]
     in_channels = len(CHANNEL_CONFIGS[channels])
 
-    ckpt_dir = run_experiment.checkpoint_dir_for(MODEL_NAME, channels, TRAIN_ON)
+    ckpt_dir = run_experiment.checkpoint_dir_for(MODEL_NAME, channels, train_on, runs_dir=runs_dir)
     weights_path = ckpt_dir / "model.pt"
     selection_path = ckpt_dir / "selection.json"
 
@@ -158,8 +197,8 @@ def train_mamba(channels: str, device: str, force: bool = False):
 
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    train_arrays = get_split_arrays(TRAIN_ON, "train", channels)
-    val_arrays = get_split_arrays(TRAIN_ON, "val", channels)
+    train_arrays = get_split_arrays(train_on, "train", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
+    val_arrays = get_split_arrays(train_on, "val", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
     train_records = group_by_record(train_arrays)
     val_records = group_by_record(val_arrays)
 
@@ -187,7 +226,7 @@ def train_mamba(channels: str, device: str, force: bool = False):
         best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         print(f"  Point de départ : macro-F1 validation = {best_val_macro_f1:.4f}")
     else:
-        print(f"Pas de checkpoint pour {MODEL_NAME}/{channels}/{TRAIN_ON} - entraînement...")
+        print(f"Pas de checkpoint pour {MODEL_NAME}/{channels}/{train_on} - entraînement...")
 
     for epoch in range(1, config["n_epochs"] + 1):
         train_metrics = run_epoch(model, train_records, device, class_weights, config["clip_grad_norm"], optimizer=optimizer)
@@ -214,7 +253,7 @@ def train_mamba(channels: str, device: str, force: bool = False):
     torch.save(model.state_dict(), weights_path)
 
     with open(ckpt_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump({"model": MODEL_NAME, "channels": channels, "train_on": TRAIN_ON, **config}, f, indent=2)
+        json.dump({"model": MODEL_NAME, "channels": channels, "train_on": train_on, **config}, f, indent=2)
     with open(ckpt_dir / "selection.json", "w", encoding="utf-8") as f:
         json.dump({"selection_split": "val", "selection_metric": "macro_f1", "best_epoch": best_epoch, "best_val_macro_f1": best_val_macro_f1}, f, indent=2)
 
@@ -222,8 +261,15 @@ def train_mamba(channels: str, device: str, force: bool = False):
     return model
 
 
-def evaluate_mamba(model, channels: str, eval_on: str, device: str) -> dict:
-    arrays = get_split_arrays(eval_on, "test", channels)
+def evaluate_mamba(
+    model,
+    channels: str,
+    eval_on: str,
+    device: str,
+    channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
+    recordings_df=None,
+) -> dict:
+    arrays = get_split_arrays(eval_on, "test", channels, recordings_df=recordings_df, channel_stats_path=channel_stats_path)
     records = group_by_record(arrays)
     return run_epoch(model, records, device, class_weights=None, clip_grad_norm=0.0, optimizer=None)
 
