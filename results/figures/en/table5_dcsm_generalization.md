@@ -7,3 +7,5 @@
 | XGBoost | 0.709 |
 | CNN1D | 0.767 |
 | AttnSleep | 0.708 |
+| TinySleepNet | 0.507 |
+| Mamba | 0.520 |

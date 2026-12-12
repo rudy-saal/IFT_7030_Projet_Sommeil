@@ -71,9 +71,16 @@ GRIDLINE = "#e1e0d9"
 # couvrent qu'une partie de la grille, canal eeg_eog seulement, pour les 5
 # premiers modèles uniquement, voir fig5/fig6 plus bas).
 MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep", "tinysleepnet", "mamba"]
-# Les 5 modèles couverts par l'expérience sc_plus_st (scripts/09_sc_plus_st_experiment.py),
-# (TODO) tinysleepnet n'en fait PAS encore partie (ajouté après coup, jamais ré-exécuté pour cette analyse).
-SC_PLUS_ST_MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+# Les 5 modèles couverts par l'analyse de sensibilité du trim de Wake
+# (scripts/08_wake_trim_sensitivity.py), une expérience PONCTUELLE jamais
+# ré-exécutée pour tinysleepnet/mamba (ajoutés après coup), voir
+# make_figure_4_wake_trim_sensitivity() plus bas, NE PAS étendre cette
+# constante-ci sans relancer scripts/08 pour les 2 nouveaux modèles
+WAKE_TRIM_MODEL_ORDER = ["classical_lr", "classical_rf", "xgboost", "cnn1d", "attnsleep"]
+# Les 7 modèles du projet, tous couverts par l'entraînement combiné SC+ST
+# (scripts/09_sc_plus_st_experiment.py) et la généralisation externe DCSM
+# (scripts/11_evaluate_on_dcsm.py), voir fig5/fig6 plus bas.
+SC_PLUS_ST_MODEL_ORDER = MODEL_ORDER
 CHANNEL_ORDER = ["eeg_only", "eog_only", "eeg_eog"]
 EVAL_ORDER = ["sc", "st_placebo", "st_temazepam"]
 BUFFER_MIN_ORDER = [15, 30, 60]
@@ -405,17 +412,17 @@ def make_figure_4_wake_trim_sensitivity(wake_table: pd.DataFrame, lang: dict, ou
     Macro-F1 sur SC-test, canal eeg_eog uniquement (seule config testée,
     voir scripts/08_wake_trim_sensitivity.py), pour 3 durées de buffer de Wake (15/30/60 min), un groupe par modèle.
 
-    SC_PLUS_ST_MODEL_ORDER (pas MODEL_ORDER): cette analyse a été faite AVANT
-    l'ajout de tinysleepnet, jamais ré-exécutée pour lui,
+    WAKE_TRIM_MODEL_ORDER (pas MODEL_ORDER): cette analyse a été faite AVANT
+    l'ajout de tinysleepnet/mamba, jamais ré-exécutée pour eux,
     wake_trim_sensitivity.csv ne couvre que les 5 modèles d'origine car c'est un expérience ponctuelle pour le moment
     """
-    matrix = _pivot_macro_f1(wake_table, "model", SC_PLUS_ST_MODEL_ORDER, "buffer_min", BUFFER_MIN_ORDER)
+    matrix = _pivot_macro_f1(wake_table, "model", WAKE_TRIM_MODEL_ORDER, "buffer_min", BUFFER_MIN_ORDER)
 
     fig, ax = plt.subplots(figsize=(9, 5.5))
     _grouped_bar_chart(
         ax,
         matrix,
-        group_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        group_labels=[lang["model"][m] for m in WAKE_TRIM_MODEL_ORDER],
         bar_labels=[lang["buffer_min"][b] for b in BUFFER_MIN_ORDER],
         y_label=lang["macro_f1"],
         title=lang["fig4_title"],
@@ -428,7 +435,7 @@ def make_figure_4_wake_trim_sensitivity(wake_table: pd.DataFrame, lang: dict, ou
 
     _write_markdown_table(
         matrix,
-        row_labels=[lang["model"][m] for m in SC_PLUS_ST_MODEL_ORDER],
+        row_labels=[lang["model"][m] for m in WAKE_TRIM_MODEL_ORDER],
         col_labels=[lang["buffer_min"][b] for b in BUFFER_MIN_ORDER],
         row_header=lang["table_model_col"],
         title=lang["table3_title"],
@@ -565,11 +572,11 @@ def main() -> None:
             "les figures pourraient avoir des cases vides."
         )
 
-    expected_wake_rows = len(SC_PLUS_ST_MODEL_ORDER) * len(BUFFER_MIN_ORDER)
+    expected_wake_rows = len(WAKE_TRIM_MODEL_ORDER) * len(BUFFER_MIN_ORDER)
     if len(wake_table) != expected_wake_rows:
         print(
             f"ATTENTION : {len(wake_table)} lignes dans wake_trim_sensitivity.csv, {expected_wake_rows} attendues "
-            f"({len(SC_PLUS_ST_MODEL_ORDER)} modèles x {len(BUFFER_MIN_ORDER)} durées de buffer) - "
+            f"({len(WAKE_TRIM_MODEL_ORDER)} modèles x {len(BUFFER_MIN_ORDER)} durées de buffer) - "
             "la figure 4 pourrait avoir des cases vides."
         )
 
