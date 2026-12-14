@@ -19,6 +19,9 @@ Produit une version FRANÇAISE (`results/figures/fr/`) et une version ANGLAISE
      (canaux, généralisation, sensibilité du trim) en tableau Markdown, pour
      qui préfère/a besoin de valeurs exactes plutôt qu'une figure dans le
      rapport.
+  6. `fig7_*`/`table6_*`: variance d'entraînement sur 5 seeds (voir les scripts scripts/14_multi_seed_grid.py et
+     scripts/15_multi_seed_summary.py), moyenne ± écart-type du macro-F1,
+     canal eeg_eog pour la figure, les 3 canaux pour le tableau complet.
 
 Usage (depuis la racine du repo, avec le venv actif) :
     python scripts/04_generate_report_figures.py
@@ -47,6 +50,7 @@ COMPARISON_TABLE_PATH = REPO_ROOT / "results" / "comparison_table.csv"
 WAKE_SENSITIVITY_TABLE_PATH = REPO_ROOT / "results" / "wake_trim_sensitivity.csv"
 SC_PLUS_ST_TABLE_PATH = REPO_ROOT / "results" / "sc_plus_st_experiment.csv"
 DCSM_TABLE_PATH = REPO_ROOT / "results" / "dcsm_generalization.csv"
+MULTI_SEED_SUMMARY_PATH = REPO_ROOT / "results" / "multi_seed_summary.csv"
 FIGURES_DIR = REPO_ROOT / "results" / "figures"
 
 # Palette catégorielle (3 premières teintes de la palette de référence
@@ -129,6 +133,14 @@ LABELS = {
         "table5_title": "Tableau 5 - Généralisation externe DCSM (macro-F1, canaux EEG+EOG)",
         "table5_filename": "table5_generalisation_dcsm.md",
         "table_model_col": "Modèle",
+        "fig7_title": "Variance d'entraînement sur 5 seeds - Moyenne ± écart-type du macro-F1 (canaux : EEG+EOG)",
+        "fig7_filename": "fig7_variance_multi_seed.png",
+        "table6_title": "Tableau 6 - Variance d'entraînement sur 5 seeds, détail complet (moyenne/écart-type du macro-F1, les 3 configs de canaux)",
+        "table6_filename": "table6_variance_multi_seed.md",
+        "table6_channel_col": "Canaux",
+        "table6_eval_col": "Éval.",
+        "table6_mean_col": "Moyenne",
+        "table6_std_col": "Écart-type",
     },
     "en": {
         "model": {
@@ -169,6 +181,14 @@ LABELS = {
         "table5_title": "Table 5 - External Generalization DCSM (macro-F1, EEG+EOG channels)",
         "table5_filename": "table5_dcsm_generalization.md",
         "table_model_col": "Model",
+        "fig7_title": "Training Variance Across 5 Seeds - Mean ± Std of Macro-F1 (channels: EEG+EOG)",
+        "fig7_filename": "fig7_multi_seed_variance.png",
+        "table6_title": "Table 6 - Training Variance Across 5 Seeds, Full Breakdown (mean/std of macro-F1, all 3 channel configs)",
+        "table6_filename": "table6_multi_seed_variance.md",
+        "table6_channel_col": "Channels",
+        "table6_eval_col": "Eval.",
+        "table6_mean_col": "Mean",
+        "table6_std_col": "Std",
     },
 }
 
@@ -205,6 +225,20 @@ def load_dcsm_table() -> pd.DataFrame:
     return pd.read_csv(DCSM_TABLE_PATH)
 
 
+def load_multi_seed_summary_table() -> pd.DataFrame:
+    """
+    Moyenne/écart-type du macro-F1 sur 5 points (le run officiel non-seedé +
+    les 4 seeds additionnels 43/44/45/46, voir scripts/14_multi_seed_grid.py et
+    scripts/15_multi_seed_summary.py qui produit ce CSV résumé)
+    """
+    if not MULTI_SEED_SUMMARY_PATH.exists():
+        raise FileNotFoundError(
+            f"{MULTI_SEED_SUMMARY_PATH} introuvable - lancer scripts/14_multi_seed_grid.py "
+            "puis scripts/15_multi_seed_summary.py d'abord."
+        )
+    return pd.read_csv(MULTI_SEED_SUMMARY_PATH)
+
+
 def _pivot_macro_f1(table: pd.DataFrame, group_col: str, group_order: list[str], bar_col: str, bar_order: list[str]) -> np.ndarray:
     """Retourne une matrice (len(group_order), len(bar_order)) de macro-F1,
     `np.nan` si une combinaison est absente de `table`. Partagée entre les
@@ -226,10 +260,18 @@ def _grouped_bar_chart(
     bar_labels: list[str],
     y_label: str,
     title: str,
+    err_matrix: np.ndarray | None = None,
 ) -> None:
     """Trace un graphique à barres groupées à partir d'une matrice déjà pivotée
     (group x bar), voir _pivot_macro_f1(). Factorisé puisque les figures 1 et
-    2 ont exactement la même structure (juste les données/étiquettes changent)."""
+    2 ont exactement la même structure (juste les données/étiquettes changent).
+
+    `err_matrix`: Meme forme que `matrix`, optionnel (défaut `None` -> aucun
+    changement pour les figures existantes), ajoute une barre d'erreur
+    (±1 écart-type) sur chaque barre, utilisé par
+    make_figure_7_multi_seed_variance() pour visualiser la variance
+    d'entraînement sur plusieurs seeds
+    """
     n_groups, n_bars = matrix.shape
     bar_width = 0.8 / n_bars
     x_positions = np.arange(n_groups)
@@ -237,12 +279,16 @@ def _grouped_bar_chart(
     for i in range(n_bars):
         heights = matrix[:, i]
         offset = (i - (n_bars - 1) / 2) * bar_width
+        yerr = err_matrix[:, i] if err_matrix is not None else None
         bars = ax.bar(
             x_positions + offset,
             heights,
             width=bar_width * 0.92,  # léger espacement entre barres adjacentes (voir marks-and-anatomy.md)
             color=CATEGORICAL_COLORS[i],
             label=bar_labels[i],
+            yerr=yerr,
+            capsize=3 if yerr is not None else 0,
+            ecolor=TEXT_SECONDARY,
         )
         # Étiquette directe au-dessus de chaque barre, peu de groupes (5 modèles
         # x 3 barres = 15 valeurs), donc les étiqueter toutes reste lisible et
@@ -557,11 +603,64 @@ def make_figure_6_dcsm(dcsm_table: pd.DataFrame, lang: dict, out_dir: Path) -> N
     )
 
 
+def make_figure_7_multi_seed_variance(multi_seed_table: pd.DataFrame, lang: dict, out_dir: Path) -> None:
+    """
+    Quantifie la variance d'entraînement
+    (moyenne ± écart-type du macro-F1 sur 5 points de mesure, le run officiel
+    non-seedé + 4 seeds additionnels, voir scripts/14_multi_seed_grid.py et
+    scripts/15_multi_seed_summary.py) pour les 7 modèles, canal eeg_eog
+    (le canal vedette des sections 4/5/8/9), sur les 3 jeux d'évaluation.
+    """
+    subset = multi_seed_table[multi_seed_table["channels"] == "eeg_eog"]
+    mean_matrix = np.full((len(MODEL_ORDER), len(EVAL_ORDER)), np.nan)
+    std_matrix = np.full((len(MODEL_ORDER), len(EVAL_ORDER)), np.nan)
+    for i, model in enumerate(MODEL_ORDER):
+        for j, eval_on in enumerate(EVAL_ORDER):
+            row = subset[(subset["model"] == model) & (subset["eval_on"] == eval_on)]
+            if len(row):
+                mean_matrix[i, j] = row["mean_macro_f1"].iloc[0]
+                std_matrix[i, j] = row["std_macro_f1"].iloc[0]
+
+    fig, ax = plt.subplots(figsize=(11, 6))
+    _grouped_bar_chart(
+        ax,
+        mean_matrix,
+        group_labels=[lang["model"][m] for m in MODEL_ORDER],
+        bar_labels=[lang["eval"][e] for e in EVAL_ORDER],
+        y_label=lang["macro_f1"],
+        title=lang["fig7_title"],
+        err_matrix=std_matrix,
+    )
+    fig.tight_layout()
+    out_path = out_dir / lang["fig7_filename"]
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+    print(f"  {out_path.name}")
+
+    # Tableau complet (les 3 configs de canaux, pas seulement eeg_eog) pour
+    # qui a besoin des chiffres exacts des 63 combinaisons, pas juste la figure.
+    # Écrit à la main (pas de dépendance à `tabulate`/DataFrame.to_markdown(),
+    # voir _write_markdown_table() pour le même choix ailleurs dans ce script).
+    headers = [lang["table_model_col"], lang["table6_channel_col"], lang["table6_eval_col"], lang["table6_mean_col"], lang["table6_std_col"]]
+    lines = [f"# {lang['table6_title']}", "", f"| {' | '.join(headers)} |", f"|{'---|' * len(headers)}"]
+    for _, row in multi_seed_table.iterrows():
+        model_label = lang["model"][row["model"]].replace("\n", " ")
+        channel_label = lang["channel"][row["channels"]]
+        eval_label = lang["eval"][row["eval_on"]]
+        lines.append(f"| {model_label} | {channel_label} | {eval_label} | {row['mean_macro_f1']:.3f} | {row['std_macro_f1']:.3f} |")
+
+    out_table_path = out_dir / lang["table6_filename"]
+    with open(out_table_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"  {out_table_path.name}")
+
+
 def main() -> None:
     table = load_table()
     wake_table = load_wake_sensitivity_table()
     sc_plus_st_table = load_sc_plus_st_table()
     dcsm_table = load_dcsm_table()
+    multi_seed_table = load_multi_seed_summary_table()
 
     expected_rows = len(MODEL_ORDER) * len(CHANNEL_ORDER) * len(EVAL_ORDER)
     if len(table) != expected_rows:
@@ -596,6 +695,7 @@ def main() -> None:
         make_figure_4_wake_trim_sensitivity(wake_table, lang, out_dir)
         make_figure_5_sc_plus_st(sc_plus_st_table, lang, out_dir)
         make_figure_6_dcsm(dcsm_table, lang, out_dir)
+        make_figure_7_multi_seed_variance(multi_seed_table, lang, out_dir)
 
 
 if __name__ == "__main__":
