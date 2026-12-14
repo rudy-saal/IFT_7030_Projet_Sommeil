@@ -258,7 +258,7 @@ def test_train_or_load_model_classical_family_dispatch(
     def fake_fit_classical(model, X, y):
         return model.fit(X, y)
 
-    monkeypatch.setitem(REGISTRY, "fake_classical", lambda in_channels: _FakeClassicalEstimator())
+    monkeypatch.setitem(REGISTRY, "fake_classical", lambda in_channels, random_state=None: _FakeClassicalEstimator())
     monkeypatch.setattr(
         run_experiment,
         "get_split_arrays",

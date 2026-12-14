@@ -199,6 +199,7 @@ def train_tinysleepnet(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
     recordings_df=None,
+    seed: int = 42,
 ):
     """
     `train_on`/`runs_dir`/`cache_dir`/`channel_stats_path`/`recordings_df`: mêmes
@@ -208,6 +209,12 @@ def train_tinysleepnet(
     (voir scripts/09_sc_plus_st_experiment.py) et l'analyse de sensibilité du
     trim de Wake (voir scripts/08_wake_trim_sensitivity.py) sans dupliquer toute
     la logique d'entraînement.
+
+    `seed`: défaut 42 inchangé (meme valeur qu'avant, codée en dur).
+    Controle maintenant À LA FOIS l'init des poids du modèle (`torch.manual_seed`, ignoré
+    auparavant) ET l'ordre de shuffle des mini-batches (`rng` plus bas, déja
+    seedé à 42 en dur avant, maintenant paramétrable), ajouté pour la
+    répétition multi-seed (voir scripts/14_multi_seed_grid.py).
     """
     config = load_config()
     in_channels = len(CHANNEL_CONFIGS[channels])
@@ -215,6 +222,8 @@ def train_tinysleepnet(
     ckpt_dir = run_experiment.checkpoint_dir_for(MODEL_NAME, channels, train_on, runs_dir=runs_dir)
     weights_path = ckpt_dir / "model.pt"
 
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
     model = REGISTRY[MODEL_NAME](in_channels).to(device)
 
     if weights_path.exists() and not force:
@@ -236,7 +245,7 @@ def train_tinysleepnet(
     print(f"Poids de classe (SC-train) : {class_weights.tolist()}")
 
     optimizer = torch.optim.Adam(model.parameters(), lr=config["lr"])
-    rng = np.random.default_rng(seed=42)
+    rng = np.random.default_rng(seed=seed)
 
     best_val_macro_f1 = float("-inf")
     best_epoch = None

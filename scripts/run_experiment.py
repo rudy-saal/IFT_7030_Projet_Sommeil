@@ -217,9 +217,22 @@ def train_or_load_model(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
     recordings_df: pd.DataFrame | None = None,
+    seed: int | None = None,
 ):
     """Construit et entraîne le modèle `model_name`, ou charge son checkpoint déjà
     existant pour (model_name, channels, train_on) si `force=False`.
+
+    `seed`: Ajouté pour la répétition multi-seed (voir
+    scripts/14_multi_seed_grid.py), défaut `None` -> comportement inchangé
+    (aucun contrôle explicite du hasard, comme tous les runs officiels avant
+    cet ajout)
+    Quand fourni: `torch.manual_seed`/`torch.cuda.manual_seed_all`
+    AVANT la construction du modèle/des DataLoaders (controle l'init des poids
+    ET l'ordre de shuffle du DataLoader d'entraînement) pour la famille
+    "torch", ou passé comme `random_state` à la factory pour la famille
+    "classical" (voir models/classical.py, models/xgboost_model.py),
+    AUCUN effet pour `classical_lr` (solveur 'lbfgs' déterministe), un effet
+    réel pour `classical_rf`/`xgboost` (bootstrap/sous-échantillonnage)
 
     `epochs_override`: surcharge `n_epochs` (utile pour des runs courts de test,
     voir --epochs dans main()), ignoré pour la famille "classical" (pas de notion
@@ -278,6 +291,9 @@ def train_or_load_model(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     if family == "torch":
+        if seed is not None:
+            torch.manual_seed(seed)
+            torch.cuda.manual_seed_all(seed)
         model = REGISTRY[registry_name](in_channels).to(device)
         train_dataset = get_split_dataset(train_on, "train", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
         val_dataset = get_split_dataset(train_on, "val", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
@@ -340,7 +356,7 @@ def train_or_load_model(
         from sleep_rem.features.classical_features import build_feature_matrix
         from sleep_rem.training.train_classical import fit_classical
 
-        model = REGISTRY[registry_name](in_channels)
+        model = REGISTRY[registry_name](in_channels, random_state=seed)
         train_arrays = get_split_arrays(train_on, "train", channels, cache_dir=cache_dir, channel_stats_path=channel_stats_path, recordings_df=recordings_df)
         X_train = build_feature_matrix(train_arrays["signals"])
         model = fit_classical(model, X_train, train_arrays["labels"])

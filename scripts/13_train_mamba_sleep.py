@@ -167,6 +167,7 @@ def train_mamba(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     channel_stats_path: Path = DEFAULT_CHANNEL_STATS_PATH,
     recordings_df=None,
+    seed: int | None = None,
 ):
     """
     `train_on`/`runs_dir`/`cache_dir`/`channel_stats_path`/`recordings_df`: mêmes
@@ -175,6 +176,14 @@ def train_mamba(
     Permet de réutiliser ce script pour l'entraînement combiné SC+ST
     (voir scripts/09_sc_plus_st_experiment.py) et l'analyse de sensibilité du
     trim de Wake (voir scripts/08_wake_trim_sensitivity.py)
+
+    `seed`: défaut `None` -> comportement inchangé (AUCUN contrôle du hasard,
+    comme tous les runs officiels avant cet ajout, l'init des poids dépend de
+    l'état global non-seedé de torch).
+    Quand fourni, contrôle l'init des poids via `torch.manual_seed`, Mamba n'a pas de shuffle de nuits (voir
+    run_epoch() plus haut), donc contrairement à TinySleepNet c'est la SEULE
+    source de variance contrôlée ici, ajouté pour la répétition multi-seed
+    (voir le script scripts/14_multi_seed_grid.py)
     """
     config = run_experiment.load_model_config(MODEL_NAME)["params"]
     in_channels = len(CHANNEL_CONFIGS[channels])
@@ -183,6 +192,9 @@ def train_mamba(
     weights_path = ckpt_dir / "model.pt"
     selection_path = ckpt_dir / "selection.json"
 
+    if seed is not None:
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
     model = make_mamba_sleep(in_channels).to(device)
 
     # `selection.json` n'est écrit qu'à la toute fin (early-stop ou n_epochs
