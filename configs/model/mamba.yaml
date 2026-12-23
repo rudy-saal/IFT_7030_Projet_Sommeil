@@ -1,0 +1,7 @@
+family: torch_sequential  # entraîné/évalué par scripts/13_train_mamba_sleep.py, pas run_experiment.py (voir src/sleep_rem/models/mamba_sleep.py)
+registry_name: mamba
+params:
+  lr: 1.0e-3  # pas "1e-3", PyYAML le lirait comme une chaîne (voir attnsleep.yaml)
+  n_epochs: 60   # même budget que TinySleepNet (configs/model/tinysleepnet.yaml), modèle minuscule mais séquences de nuit entière longues
+  patience: 15   # arrêt anticipé après N époques sans amélioration
+  clip_grad_norm: 5.0

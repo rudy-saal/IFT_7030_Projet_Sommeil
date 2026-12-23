@@ -62,6 +62,8 @@ en suivant exactement le même patron que "attnsleep" ci-dessous, par exemple :
 from sleep_rem.models.attnsleep.model import make_attnsleep
 from sleep_rem.models.cnn1d import make_cnn1d
 from sleep_rem.models.classical import make_logreg, make_random_forest
+from sleep_rem.models.mamba_sleep import make_mamba_sleep
+from sleep_rem.models.tinysleepnet import make_tinysleepnet
 from sleep_rem.models.xgboost_model import make_xgboost
 
 REGISTRY: dict = {
@@ -69,6 +71,18 @@ REGISTRY: dict = {
     "cnn1d": make_cnn1d,
     "classical_lr": make_logreg,
     "classical_rf": make_random_forest,
-    "xgboost": make_xgboost
+    "xgboost": make_xgboost,
+    # TinySleepNet: voir src/sleep_rem/models/tinysleepnet.py, SEUL modèle du
+    # registre dont le contrat forward() diffère (séquences avec état caché
+    # persistant, pas un batch plat d'époques indépendantes), entraîné/évalué
+    # via scripts/12_train_tinysleepnet.py, PAS run_experiment.py.
+    "tinysleepnet": make_tinysleepnet,
+    # Mamba: voir src/sleep_rem/models/mamba_sleep.py, contrat forward() encore
+    # différent (une NUIT ENTIÈRE à la fois, pas un batch i.i.d. d'époques),
+    # Linux/WSL2 uniquement (mamba_ssm, noyaux CUDA, pas de support Windows),
+    # import différé donc l'entrée du registre reste utilisable côté Windows
+    # tant qu'on n'instancie pas réellement le modèle, entraîné/évalué via
+    # scripts/13_train_mamba_sleep.py, PAS run_experiment.py
+    "mamba": make_mamba_sleep,
 }
 
